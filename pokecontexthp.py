@@ -51,7 +51,7 @@ REGIONS = [
 
 DEFAULTS = {"pokemon": "pikachu", "size": 4, "shiny": False, "animate": True, "style": "party",
             "icon": "full"}
-ICON_SIZES = ("full", "small")
+ICON_SIZES = ("full", "small", "sprite")
 SIZES = (3, 4, 6, 8)
 STYLES = ("party", "battle", "classic")
 
@@ -626,9 +626,12 @@ def download_sprite(pid, shiny=False, icon=False):
     raise RuntimeError("Couldn't download a sprite for #%d (%s)" % (pid, last))
 
 
-def frames_for(pid, shiny, rows, icon=False):
-    """Small pre-scaled frames for a sprite, cached per size."""
+def frames_for(pid, shiny, rows, icon=False, native=False):
+    """Pre-scaled frames for a sprite, cached per size. native=True keeps
+    the full sprite at its original pixel size (cropped, never scaled)."""
     tag = "-icon" if icon else "-shiny" if shiny else ""
+    if native and not icon:
+        tag += "-native"
     key = CACHE_DIR / "frames" / ("v2-%d%s-%d.json" % (pid, tag, rows))
     try:
         d = json.loads(key.read_text())
@@ -641,6 +644,8 @@ def frames_for(pid, shiny, rows, icon=False):
     w, h, frames = decode_image(src.read_bytes())
     if icon:  # party icons: native size (rows=1) or halved (rows=2)
         tw, th, small = shrink(w, h, frames, factor=max(1, rows))
+    elif native:
+        tw, th, small = shrink(w, h, frames, factor=1)
     else:
         tw, th, small = shrink(w, h, frames, rows)
     key.parent.mkdir(parents=True, exist_ok=True)
@@ -745,7 +750,7 @@ DIALOG, DIALOG_INK = (244, 244, 238), (52, 52, 52)
 LV_INK = (205, 226, 238)
 
 
-def party_card(name, pct, window=None, sprite=None, tick=0):
+def party_card(name, pct, window=None, sprite=None, tick=0, hop=True):
     """One slot from the DS-era party screen, with the nudge underneath.
 
     The panel is always 5 lines; a tall icon stands on its lower half and
@@ -772,7 +777,7 @@ def party_card(name, pct, window=None, sprite=None, tick=0):
             canvas[y][x] = edge if (y in (top, bot) or x in (0, C - 1)) else panel
     if spx:
         effect = "fainted" if fainted else "flash" if low and tick % 2 else None
-        y0 = bot - 1 - sh - (tick % 2)  # stands inside the panel and hops
+        y0 = bot - 1 - sh - (tick % 2 if hop else 0)  # stands in the panel and hops
         for y in range(sh):
             for x in range(sw):
                 c = apply_effect(spx[y * sw + x], effect)
@@ -880,11 +885,13 @@ def party_status(pct, cfg, tick=None, allow_fetch=True, window=None):
     except LookupError:
         pid = None
     sprite = None
+    use_full_sprite = cfg.get("icon") == "sprite"
     if pid is not None:
-        for icon in (True, False):
+        for icon in ((False,) if use_full_sprite else (True, False)):
             try:
                 rows = (1 if cfg.get("icon") == "full" else 2) if icon else 4
-                sprite = frames_for(pid, False if icon else cfg["shiny"], rows, icon)
+                sprite = frames_for(pid, False if icon else cfg["shiny"], rows, icon,
+                                    native=use_full_sprite)
             except (OSError, ValueError):
                 sprite = None
             if sprite:
@@ -899,7 +906,8 @@ def party_status(pct, cfg, tick=None, allow_fetch=True, window=None):
     if sprite:
         tw, th, frames = sprite
         px = (tw, th, frames[tick % len(frames)] if animate else frames[0])
-    return "\n".join(party_card(name, pct, window, px, tick if animate else 0))
+    return "\n".join(party_card(name, pct, window, px, tick if animate else 0,
+                                 hop=not (use_full_sprite and sprite and len(sprite[2]) > 1)))
 
 
 def status(pct, cfg, tick=None, allow_fetch=True, window=None):
@@ -1028,7 +1036,7 @@ def ensure_sprite(cfg, quiet=False):
 
 def cmd_set(argv):
     if len(argv) != 2:
-        print("usage: set pokemon NAME | set style party|battle|classic | set icon full|small | set size 3|4|6|8|0 | set shiny on|off | set animate on|off")
+        print("usage: set pokemon NAME | set style party|battle|classic | set icon full|small|sprite | set size 3|4|6|8|0 | set shiny on|off | set animate on|off")
         return 2
     key, val = argv[0].lower(), argv[1]
     cfg = load_config()
@@ -1048,7 +1056,7 @@ def cmd_set(argv):
         cfg["size"] = int(val)
     elif key == "icon":
         if val.lower() not in ICON_SIZES:
-            print("icon must be full or small")
+            print("icon must be full, small or sprite")
             return 2
         cfg["icon"] = val.lower()
     elif key == "style":

@@ -175,6 +175,16 @@ class Rendering(unittest.TestCase):
         small = p.status(50, self.cfg(style="party", icon="small"), tick=0, allow_fetch=False)
         self.assertLess(len(small.splitlines()), len(out.splitlines()))
 
+    def test_sprite_mode_uses_native_animated_frames(self):
+        out0 = p.status(50, self.cfg(style="party", icon="sprite"), tick=0, allow_fetch=False)
+        out1 = p.status(50, self.cfg(style="party", icon="sprite"), tick=1, allow_fetch=False)
+        self.assertNotEqual(out0, out1)  # bounce.gif frames differ
+        self.assertTrue((self.cache / "frames" / "v2-25-native-4.json").exists())
+        w, h, frames, _ = p.decode_gif((FIX / "bounce.gif").read_bytes())
+        box = p.bbox(w, h, frames)
+        d = json.loads((self.cache / "frames" / "v2-25-native-4.json").read_text())
+        self.assertEqual((d["w"], d["h"]), (box[2], box[3]))  # not scaled
+
     def test_message_has_no_box(self):
         out = p.status(50, self.cfg(style="party"), tick=0, allow_fetch=False)
         self.assertNotIn("\x1b[48;2;244;244;238m", out.splitlines()[-1])

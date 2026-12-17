@@ -22,6 +22,14 @@ Two other styles are available: `battle` (a framed HP box with a larger sprite b
 - Animated Gen V sprites for #1–649, static sprites for everything after
 - A terminal picker with search and Pokédex tabs by region
 
+## Levels and evolution
+
+Your Pokémon grows as the conversation does. Every new chat starts at **Lv5**, and the level climbs towards **Lv100** as the context window fills, while HP drains.
+
+It also **evolves** along its real evolution line from PokeAPI. Level-up evolutions happen at their game levels: Charmander becomes Charmeleon at Lv16 and Charizard at Lv36. Evolutions that don't happen by level in the games (stones, trades, friendship) use Lv21 for the second form and Lv51 for the third. When it evolves, the message line announces it for a few seconds: `CHARMANDER evolved into CHARMELEON!`
+
+Running `/compact` restores HP, like a visit to a Pokémon Center, but your Pokémon keeps its level and form for the rest of that session. A new chat starts again from the form you picked. Branching lines such as Eevee follow the first evolution. Turn evolution off with `set evolve off`.
+
 ## States
 
 | Context left | State | Message |
@@ -87,6 +95,7 @@ python3 ~/.claude/pokecontexthp.py set pokemon gengar
 | `set size 0` | Text only, one line, no sprite |
 | `set shiny on` | Use the shiny sprite |
 | `set animate off` | Hold the first frame |
+| `set evolve off` | Keep the Pokémon you picked; don't evolve it |
 
 Settings live in `~/.config/pokecontexthp/config.json`. Environment variables override them: `POKEMON`, `POKEMON_SIZE`, `POKEMON_STYLE`, `POKEMON_SHINY`, and `POKEMON_SPRITE=off`.
 

@@ -141,7 +141,7 @@ class Rendering(unittest.TestCase):
     def test_party_card_text(self):
         out = p.ANSI_RE.sub("", p.status(65, self.cfg(style="party"), tick=0, allow_fetch=False, window=200000))
         self.assertIn("PIKACHU", out)
-        self.assertIn("Lv33", out)
+        self.assertIn("Lv38", out)
         self.assertIn("130k/ 200k", out)
         self.assertIn("Warming up.", out)
 
@@ -313,6 +313,99 @@ class Rendering(unittest.TestCase):
         with mock.patch.object(sys, "stdin", io.StringIO("{oops")), redirect_stdout(buf):
             self.assertEqual(p.main([]), 0)
         self.assertIn("100/ 100", p.ANSI_RE.sub("", buf.getvalue()))
+
+
+def node(sid, name, evolves=(), min_level=None):
+    url = "https://pokeapi.co/api/v2/pokemon-species/%d/" % sid
+    details = [{"min_level": min_level, "trigger": {"name": "level-up" if min_level else "use-item"}}]
+    return {"species": {"name": name, "url": url}, "evolution_details": details,
+            "evolves_to": list(evolves)}
+
+
+CHARMANDER = node(4, "charmander", [node(5, "charmeleon", [node(6, "charizard", min_level=36)], min_level=16)])
+PICHU = node(172, "pichu", [node(25, "pikachu", [node(26, "raichu")])])
+EEVEE = node(133, "eevee", [node(134, "vaporeon"), node(135, "jolteon")])
+
+
+class Evolution(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cache = Path(self.tmp.name)
+        (self.cache / "species.json").write_text(json.dumps(
+            [[4, "charmander"], [5, "charmeleon"], [6, "charizard"], [25, "pikachu"], [26, "raichu"]]))
+        chains = self.cache / "chains"
+        chains.mkdir()
+        (chains / "4.json").write_text(json.dumps(p.parse_chain(CHARMANDER, 4)))
+        (chains / "25.json").write_text(json.dumps(p.parse_chain(PICHU, 25)))
+        self.patches = [mock.patch.object(p, "CACHE_DIR", self.cache),
+                        mock.patch.object(p, "spawn_fetch", lambda *a, **k: None)]
+        for pt in self.patches:
+            pt.start()
+
+    def tearDown(self):
+        for pt in self.patches:
+            pt.stop()
+        self.tmp.cleanup()
+
+    def cfg(self, name):
+        return dict(p.DEFAULTS, pokemon=name)
+
+    def test_parse_level_chain(self):
+        self.assertEqual(p.parse_chain(CHARMANDER, 4),
+                         [[4, "charmander", None, 0], [5, "charmeleon", 16, 1], [6, "charizard", 36, 2]])
+        self.assertEqual(p.parse_chain(CHARMANDER, 5),
+                         [[5, "charmeleon", None, 1], [6, "charizard", 36, 2]])
+
+    def test_non_level_evolutions_use_fallbacks(self):
+        stages = p.parse_chain(PICHU, 25)
+        self.assertEqual([s[1] for s in stages], ["pikachu", "raichu"])
+        self.assertEqual(p.evolve_levels(stages), [51])  # third form of its line
+        self.assertEqual(p.evolve_levels(p.parse_chain(PICHU, 172)), [21, 51])
+
+    def test_branching_follows_first(self):
+        self.assertEqual([s[1] for s in p.parse_chain(EEVEE, 133)], ["eevee", "vaporeon"])
+
+    def test_levels(self):
+        self.assertEqual(p.level_for(100), 5)
+        self.assertEqual(p.level_for(0), 100)
+        self.assertLess(p.level_for(80), p.level_for(40))
+
+    def test_evolves_with_context_used(self):
+        names = {pct: p.progress(self.cfg("charmander"), pct)["name"] for pct in (100, 85, 60, 30)}
+        self.assertEqual(names, {100: "charmander", 85: "charmeleon", 60: "charizard", 30: "charizard"})
+
+    def test_evolve_off(self):
+        cfg = dict(self.cfg("charmander"), evolve=False)
+        self.assertEqual(p.progress(cfg, 10)["name"], "charmander")
+
+    def test_compact_keeps_level_and_form(self):
+        p.progress(self.cfg("charmander"), 40, session="s1", now=1000)
+        after = p.progress(self.cfg("charmander"), 95, session="s1", now=2000)
+        self.assertEqual(after["name"], "charizard")
+        self.assertGreaterEqual(after["level"], p.level_for(40))
+        fresh = p.progress(self.cfg("charmander"), 95, session="s2", now=2000)
+        self.assertEqual(fresh["name"], "charmander")
+
+    def test_evolution_message_then_back_to_normal(self):
+        p.progress(self.cfg("charmander"), 95, session="s", now=1000)
+        got = p.progress(self.cfg("charmander"), 80, session="s", now=1001)
+        self.assertEqual(got["msg"], "CHARMANDER evolved into CHARMELEON!")
+        later = p.progress(self.cfg("charmander"), 80, session="s", now=1001 + p.EVOLVE_MESSAGE_SECONDS + 1)
+        self.assertIsNone(later["msg"])
+
+    def test_status_shows_evolved_form_and_message(self):
+        cfg = dict(self.cfg("charmander"), style="battle")
+        p.status(95, cfg, tick=0, allow_fetch=False, session="x")
+        out = p.ANSI_RE.sub("", p.status(60, cfg, tick=0, allow_fetch=False, session="x"))
+        self.assertIn("CHARIZARD", out)
+        self.assertIn("evolved into charizard", out.lower())
+        self.assertIn("Lv43", out)
+
+    def test_changing_pokemon_resets_session(self):
+        p.progress(self.cfg("charmander"), 20, session="s", now=1)
+        got = p.progress(self.cfg("pikachu"), 95, session="s", now=2)
+        self.assertEqual(got["name"], "pikachu")
+        self.assertEqual(got["level"], p.level_for(95))
 
 
 class Settings(unittest.TestCase):

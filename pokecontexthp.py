@@ -13,7 +13,7 @@ Usage:
   pokecontexthp.py                  status line mode (JSON on stdin)
   pokecontexthp.py --remaining 42   status line for a given percentage
   pokecontexthp.py pick             interactive picker (search, regions)
-  pokecontexthp.py set KEY VALUE    pokemon | size | style | shiny | animate
+  pokecontexthp.py set KEY VALUE    pokemon | style | icon | size | shiny | animate | evolve
   pokecontexthp.py preview          show all five states
   pokecontexthp.py install          register in ~/.claude/settings.json
   pokecontexthp.py uninstall        remove it again
@@ -50,7 +50,7 @@ REGIONS = [
 ]
 
 DEFAULTS = {"pokemon": "pikachu", "size": 4, "shiny": False, "animate": True, "style": "party",
-            "icon": "small"}
+            "icon": "small", "evolve": True}
 ICON_SIZES = ("small", "tiny", "full", "sprite")
 ICON_FACTOR = {"full": 1, "small": 2, "tiny": 3}
 SIZES = (3, 4, 6, 8)
@@ -182,6 +182,19 @@ def tier_for(pct):
         if pct >= t[0]:
             return t
     return TIERS[-1]
+
+
+# Set by status() for the duration of one render: the Pokémon's level and an
+# optional message (an evolution announcement) that replaces the tier message.
+_RENDER = {"level": None, "msg": None}
+
+
+def _level(p):
+    return _RENDER["level"] if _RENDER["level"] is not None else max(1, (p + 1) // 2)
+
+
+def _msg(default):
+    return _RENDER["msg"] or default
 
 
 def hp_colour(pct):
@@ -677,6 +690,151 @@ def spawn_fetch(name, shiny, icon=False):
         pass
 
 
+# --------------------------------------------------------------------------
+# Levels and evolution
+# --------------------------------------------------------------------------
+
+SPECIES_ONE = "https://pokeapi.co/api/v2/pokemon-species/%d/"
+# Levels for evolutions that don't happen by level in the games (stones,
+# trades, friendship), by position in the chain: the second form arrives at
+# Lv21 (79% context left) and the third at Lv51 (49% left).
+FALLBACK_LEVELS = {1: 21, 2: 51}
+EVOLVE_MESSAGE_SECONDS = 12
+
+
+def level_for(pct):
+    """Lv5 in a fresh chat, rising to Lv100 as the context window fills."""
+    used = 100 - pct
+    return max(5, min(100, 5 + int(round(used * 0.95))))
+
+
+def _id_from(url):
+    m = re.search(r"/(\d+)/?$", url or "")
+    return int(m.group(1)) if m else None
+
+
+def parse_chain(node, pid):
+    """From an evolution-chain tree, the stages from `pid` onwards:
+    [[id, name, evolve_level, position_in_chain], ...]. Branches (Eevee)
+    follow the first listed evolution."""
+    def find(n, trail):
+        here = trail + [n]
+        if _id_from(n["species"]["url"]) == pid:
+            return here
+        for child in n.get("evolves_to") or []:
+            got = find(child, here)
+            if got:
+                return got
+        return None
+
+    path = find(node, [])
+    if not path:
+        return [[pid, None, None, 0]]
+    pos = len(path) - 1
+    cur = path[-1]
+    stages = [[pid, cur["species"]["name"], None, pos]]
+    while cur.get("evolves_to"):
+        cur = cur["evolves_to"][0]
+        pos += 1
+        lvl = None
+        for d in cur.get("evolution_details") or []:
+            if d.get("min_level"):
+                lvl = d["min_level"]
+                break
+        stages.append([_id_from(cur["species"]["url"]), cur["species"]["name"], lvl, pos])
+    return stages
+
+
+def chain_for(pid, allow_network=False):
+    path = CACHE_DIR / "chains" / ("%d.json" % pid)
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        pass
+    if not allow_network:
+        return None
+    species = json.loads(http_get(SPECIES_ONE % pid))
+    chain = json.loads(http_get(species["evolution_chain"]["url"]))
+    stages = parse_chain(chain["chain"], pid)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(stages))
+    return stages
+
+
+def evolve_levels(stages):
+    """The level each stage after the first is reached at, always rising."""
+    out, prev = [], 0
+    for _, _, lvl, pos in stages[1:]:
+        t = lvl or FALLBACK_LEVELS.get(pos, 51)
+        t = max(t, prev + 1)
+        out.append(t)
+        prev = t
+    return out
+
+
+def _load_state():
+    try:
+        return json.loads((CACHE_DIR / "state.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_state(state):
+    try:
+        if len(state) > 50:  # forget the oldest sessions
+            keep = sorted(state.items(), key=lambda kv: kv[1].get("seen", 0))[-50:]
+            state = dict(keep)
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = CACHE_DIR / "state.json.tmp"
+        tmp.write_text(json.dumps(state))
+        os.replace(tmp, CACHE_DIR / "state.json")
+    except OSError:
+        pass
+
+
+def progress(cfg, pct, session=None, allow_fetch=True, now=None):
+    """Level, current form and any evolution message for this render.
+
+    Level follows context used. Within a session the highest level is kept,
+    so /compact restores HP (a Pokémon Center visit) without undoing growth.
+    """
+    now = time.time() if now is None else now
+    base = cfg["pokemon"]
+    level = level_for(pct)
+    state = _load_state() if session else {}
+    mine = state.get(session, {}) if session else {}
+    if mine.get("base") == base:
+        level = max(level, mine.get("level", 0))
+    else:
+        mine = {"base": base}
+    info = {"name": base, "level": level, "msg": None}
+    stage = 0
+    if cfg.get("evolve", True):
+        try:
+            pid = resolve_id(base, allow_network=False)
+        except LookupError:
+            pid = None
+        stages = chain_for(pid) if pid is not None else None
+        if pid is not None and stages is None and allow_fetch:
+            spawn_fetch(base, cfg.get("shiny", False), icon=cfg.get("style") == "party")
+        if stages:
+            for k, t in enumerate(evolve_levels(stages), start=1):
+                if level >= t:
+                    stage = k
+            info["name"] = stages[stage][1] or base
+            prev = mine.get("stage")
+            if prev is not None and stage > prev and prev < len(stages):
+                mine["evolved"] = [stages[prev][1] or base, info["name"], now]
+    if session:
+        ev = mine.get("evolved")
+        if ev and now - ev[2] < EVOLVE_MESSAGE_SECONDS:
+            info["msg"] = "%s evolved into %s!" % (display_name(ev[0]).upper(), display_name(ev[1]).upper())
+        mine.update(stage=stage, level=level, seen=now)
+        state[session] = mine
+        _save_state(state)
+    return info
+
+
 def next_frame():
     """The current animation frame: one step per second, so a status line
     re-run every second (refreshInterval: 1) animates steadily."""
@@ -717,12 +875,16 @@ def hp_bar(pct, cells, fainted=False):
 def battle_block(name, pct, window=None, compact=False):
     """A framed HP box modelled on the DS-era battle screens."""
     _, label, _, msg = tier_for(pct)
+    msg = _msg(msg)
+    if len(msg) > BOX_W - 4 and " evolved into " in msg:
+        msg = "Evolved into " + msg.split(" evolved into ", 1)[1]
+    msg = msg[:BOX_W - 4]
     fainted = label == "fainted"
     p = int(round(pct))
     W = BOX_W
     fr = fg(FRAME)
     nm = display_name(name).upper()[:16]
-    lv = "Lv%d" % max(1, (p + 1) // 2)
+    lv = "Lv%d" % _level(p)
     dashes = W + 2 - (3 + len(nm) + 1 + 1 + len(lv) + 3)
     top = (fr + "╭─ " + RESET + fg(GREY if fainted else WHITE) + BOLD + nm + RESET +
            fr + " " + "─" * max(1, dashes) + " " + RESET + fg(SOFT) + lv + RESET + fr + " ─╮" + RESET)
@@ -759,6 +921,7 @@ def party_card(name, pct, window=None, sprite=None, tick=0, hop=True):
     line keeps a constant height and nothing around it jumps.
     """
     _, label, _, msg = tier_for(pct)
+    msg = _msg(msg)
     fainted, low = label == "fainted", label == "low"
     panel = FAINT_PANEL if fainted else PANEL
     edge = FAINT_EDGE if fainted else LOW_EDGE if low else PANEL_EDGE
@@ -807,7 +970,7 @@ def party_card(name, pct, window=None, sprite=None, tick=0, hop=True):
         on = i < fill
         text[(1, 3 + i)] = ("▀", lighter(col) if on else TRACK_TOP, col if on else TRACK, False)
     nums = ("%s/ %s" % (fmt_tokens(window * pct / 100), fmt_tokens(window))) if window else "%d/ 100" % p
-    lv = "Lv%d" % max(1, (p + 1) // 2)
+    lv = "Lv%d" % _level(p)
     put(2, 0, lv, LV_INK, bold=True)
     put(2, len(lv), " " * max(0, area - len(lv) - len(nums)), WHITE)
     put(2, area - len(nums), nums, WHITE, bold=True)
@@ -842,6 +1005,7 @@ def party_card(name, pct, window=None, sprite=None, tick=0, hop=True):
 
 def battle_line(name, pct):
     _, label, _, msg = tier_for(pct)
+    msg = _msg(msg)
     nm = display_name(name).upper()
     return (fg(GREY if label == "fainted" else WHITE) + BOLD + nm + RESET + " " +
             bg(AMBER) + fg(AMBER_INK) + BOLD + " HP " + RESET + " " + hp_bar(pct, 20, label == "fainted") +
@@ -851,6 +1015,7 @@ def battle_line(name, pct):
 
 def text_block(name, pct, tick=0):
     _, label, msg, _ = tier_for(pct)
+    msg = _msg(msg)
     p = int(round(pct))
     col = hp_colour(pct)
     cells = 20
@@ -864,7 +1029,7 @@ def text_block(name, pct, tick=0):
     elif label == "low":
         tag = " " + fg(RED) + BOLD + "!!" + RESET
     line1 = (fg(name_col) + BOLD + display_name(name).upper() + RESET +
-             fg(GREY) + "  Lv.%d" % max(1, (p + 1) // 2) + RESET + tag)
+             fg(GREY) + "  Lv.%d" % _level(p) + RESET + tag)
     line2 = (fg(YELLOW) + BOLD + "HP " + RESET + fg(col) + "█" * fill + RESET +
              fg(DIM) + "░" * (cells - fill) + RESET + " " + fg(col) + "%3d%%" % p + RESET)
     line3 = fg(PINK if pct < 25 else SOFT) + msg + RESET
@@ -910,8 +1075,17 @@ def party_status(pct, cfg, tick=None, allow_fetch=True, window=None):
                                  hop=not (use_full_sprite and sprite and len(sprite[2]) > 1)))
 
 
-def status(pct, cfg, tick=None, allow_fetch=True, window=None):
+def status(pct, cfg, tick=None, allow_fetch=True, window=None, session=None):
     """Return the status line text for a remaining percentage."""
+    info = progress(cfg, pct, session, allow_fetch)
+    _RENDER.update(level=info["level"], msg=info["msg"])
+    try:
+        return _status(pct, dict(cfg, pokemon=info["name"]), tick, allow_fetch, window)
+    finally:
+        _RENDER.update(level=None, msg=None)
+
+
+def _status(pct, cfg, tick=None, allow_fetch=True, window=None):
     name = cfg["pokemon"]
     rows = cfg["size"]
     style = cfg.get("style", "party")
@@ -960,6 +1134,7 @@ def run_status(argv):
     cfg = load_config()
     pct = None
     window = None
+    session = None
     if "--remaining" in argv:
         i = argv.index("--remaining")
         try:
@@ -981,13 +1156,26 @@ def run_status(argv):
                 pass
         pct = remaining_from(payload)
         window = window_size_from(payload)
-    sys.stdout.write(status(pct, cfg, window=window) + "\n")
+        session = payload.get("session_id") or payload.get("sessionId")
+        # No session id? The CLI process that runs us lasts one session.
+        session = str(session) if session else "ppid-%d" % os.getppid()
+    sys.stdout.write(status(pct, cfg, window=window, session=session) + "\n")
     return 0
 
 
 # --------------------------------------------------------------------------
 # Commands: fetch, set, preview, install
 # --------------------------------------------------------------------------
+
+def _fetch_one(pid, shiny, icon):
+    if icon and sprite_path(pid, False, True) is None:
+        try:
+            download_sprite(pid, icon=True)
+        except Exception:  # noqa: BLE001
+            (CACHE_DIR / "sprites" / ("%d-icon.none" % pid)).write_text("")
+    if sprite_path(pid, shiny) is None:
+        download_sprite(pid, shiny)
+
 
 def cmd_fetch(argv):
     lock = CACHE_DIR / "fetch.lock"
@@ -998,6 +1186,12 @@ def cmd_fetch(argv):
         shiny = "--shiny" in argv
         name = [a for a in argv if not a.startswith("--")][0]
         pid = resolve_id(name)
+        try:
+            for sid, sname, _, _ in (chain_for(pid, allow_network=True) or [])[1:]:
+                if sid and sid != pid:
+                    _fetch_one(sid, shiny, "--icon" in argv)
+        except Exception:  # noqa: BLE001 - evolutions are a bonus
+            pass
         if "--icon" in argv and sprite_path(pid, False, True) is None:
             try:
                 download_sprite(pid, icon=True)
@@ -1029,6 +1223,17 @@ def ensure_sprite(cfg, quiet=False):
                 download_sprite(pid, icon=True)
             except Exception:  # noqa: BLE001 - the full sprite is used instead
                 pass
+        if cfg.get("evolve", True):
+            try:
+                stages = chain_for(pid, allow_network=True) or []
+                later = [st for st in stages[1:] if st[0]]
+                if later and not quiet:
+                    print("Downloading its evolutions: %s…" % ", ".join(display_name(st[1]) for st in later))
+                for st in later:
+                    _fetch_one(st[0], cfg["shiny"], cfg.get("style") == "party")
+            except Exception as e:  # noqa: BLE001 - evolutions are a bonus
+                if not quiet:
+                    print("(Couldn't download evolutions: %s)" % e)
         return None
     except Exception as e:  # noqa: BLE001
         return str(e)
@@ -1036,7 +1241,7 @@ def ensure_sprite(cfg, quiet=False):
 
 def cmd_set(argv):
     if len(argv) != 2:
-        print("usage: set pokemon NAME | set style party|battle|classic | set icon small|tiny|full|sprite | set size 3|4|6|8|0 | set shiny on|off | set animate on|off")
+        print("usage: set pokemon NAME | set style party|battle|classic | set icon small|tiny|full|sprite | set size 3|4|6|8|0 | set shiny on|off | set animate on|off | set evolve on|off")
         return 2
     key, val = argv[0].lower(), argv[1]
     cfg = load_config()
@@ -1064,7 +1269,7 @@ def cmd_set(argv):
             print("style must be battle or classic")
             return 2
         cfg["style"] = val.lower()
-    elif key in ("shiny", "animate"):
+    elif key in ("shiny", "animate", "evolve"):
         cfg[key] = val.lower() in ("1", "true", "yes", "on")
     else:
         print("Unknown setting %r" % key)

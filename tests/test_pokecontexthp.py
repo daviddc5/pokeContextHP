@@ -1,0 +1,250 @@
+"""Tests for pokeContextHP. Run with: python3 -m unittest discover tests"""
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+import pokecontexthp as p  # noqa: E402
+
+FIX = Path(__file__).resolve().parent / "fixtures"
+EXPECTED = json.loads((FIX / "expected.json").read_text())
+
+
+def same(a, b):
+    if a is None or b is None:
+        return a is None and b is None
+    return all(abs(x - y) <= 1 for x, y in zip(a, b))
+
+
+class Decoders(unittest.TestCase):
+    def check(self, name):
+        exp = EXPECTED[name]
+        data = (FIX / name).read_bytes()
+        if name.endswith(".png"):
+            w, h, frames = p.decode_png(data)
+        else:
+            w, h, frames, _ = p.decode_gif(data)
+        self.assertEqual((w, h), (exp["w"], exp["h"]))
+        self.assertEqual(len(frames), len(exp["frames"]))
+        for got, want in zip(frames, exp["frames"]):
+            bad = [i for i, (a, b) in enumerate(zip(got, want)) if not same(a, b)]
+            self.assertEqual(bad[:5], [], "%s differs at pixels %s" % (name, bad[:5]))
+
+    def test_png_rgba(self):
+        self.check("blob_rgba.png")
+
+    def test_png_rgb(self):
+        self.check("blob_rgb.png")
+
+    def test_png_palette_with_transparency(self):
+        self.check("blob_palette.png")
+
+    def test_png_palette_trns_table(self):
+        self.check("blob_quant.png")
+
+    def test_png_gray(self):
+        self.check("gray.png")
+
+    def test_png_1bit(self):
+        self.check("mono.png")
+
+    def test_gif_animated_with_disposal(self):
+        self.check("bounce.gif")
+
+    def test_gif_interlaced(self):
+        self.check("interlaced.gif")
+
+    def test_rejects_other_formats(self):
+        with self.assertRaises(ValueError):
+            p.decode_image(b"not an image at all")
+
+
+class Payload(unittest.TestCase):
+    def test_remaining(self):
+        self.assertEqual(p.remaining_from({"context_window": {"remaining_percentage": 42}}), 42)
+
+    def test_used_fallback(self):
+        self.assertEqual(p.remaining_from({"context_window": {"used_percentage": 30}}), 70)
+
+    def test_nulls_mean_full_hp(self):
+        cw = {"remaining_percentage": None, "used_percentage": None}
+        self.assertEqual(p.remaining_from({"context_window": cw}), 100)
+
+    def test_empty(self):
+        self.assertEqual(p.remaining_from({}), 100)
+        self.assertEqual(p.remaining_from(None), 100)
+
+    def test_rate_limit_used_is_ignored(self):
+        payload = {"rate_limits": {"five_hour": {"used_percentage": 90}}}
+        self.assertEqual(p.remaining_from(payload), 100)
+
+    def test_remaining_elsewhere_is_found(self):
+        self.assertEqual(p.remaining_from({"session": {"context": {"remaining_percentage": 12}}}), 12)
+
+    def test_clamped(self):
+        self.assertEqual(p.remaining_from({"context_window": {"remaining_percentage": 140}}), 100)
+        self.assertEqual(p.remaining_from({"context_window": {"used_percentage": 120}}), 0)
+
+
+class Tiers(unittest.TestCase):
+    def test_boundaries(self):
+        cases = {100: "fresh", 80: "fresh", 79.9: "warm", 50: "warm", 49: "busy",
+                 25: "busy", 24: "low", 10: "low", 9.9: "fainted", 0: "fainted"}
+        for pct, label in cases.items():
+            self.assertEqual(p.tier_for(pct)[1], label, pct)
+
+    def test_hp_colours(self):
+        self.assertEqual(p.hp_colour(60), p.GREEN)
+        self.assertEqual(p.hp_colour(30), p.YELLOW)
+        self.assertEqual(p.hp_colour(10), p.RED)
+
+
+class Rendering(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cache = Path(self.tmp.name)
+        sprites = self.cache / "sprites"
+        sprites.mkdir()
+        (sprites / "25.gif").write_bytes((FIX / "bounce.gif").read_bytes())
+        (self.cache / "species.json").write_text(json.dumps([[25, "pikachu"], [133, "eevee"]]))
+        self.patch = mock.patch.object(p, "CACHE_DIR", self.cache)
+        self.patch.start()
+
+    def tearDown(self):
+        self.patch.stop()
+        self.tmp.cleanup()
+
+    def cfg(self, **kw):
+        c = dict(p.DEFAULTS)
+        c.update(kw)
+        return c
+
+    def test_sprite_lines_match_size(self):
+        for rows in (3, 4, 6, 8):
+            out = p.status(65, self.cfg(size=rows), tick=0, allow_fetch=False)
+            self.assertEqual(len(out.splitlines()), rows)
+
+    def test_text_is_on_the_lines(self):
+        out = p.ANSI_RE.sub("", p.status(65, self.cfg(size=4), tick=0, allow_fetch=False))
+        self.assertIn("PIKACHU", out)
+        self.assertIn("65%", out)
+        self.assertIn("Warming up", out)
+
+    def test_width_fits_a_normal_terminal(self):
+        out = p.status(5, self.cfg(size=6), tick=0, allow_fetch=False)
+        self.assertLessEqual(max(p.visible_len(l) for l in out.splitlines()), 80)
+
+    def test_fainted_message(self):
+        out = p.ANSI_RE.sub("", p.status(3, self.cfg(), tick=0, allow_fetch=False))
+        self.assertIn("FNT", out)
+        self.assertIn("Start a new conversation", out)
+
+    def test_low_flashes_between_frames(self):
+        a = p.status(15, self.cfg(), tick=0, allow_fetch=False)
+        b = p.status(15, self.cfg(), tick=1, allow_fetch=False)
+        self.assertNotEqual(a, b)
+
+    def test_text_only_mode(self):
+        out = p.status(40, self.cfg(size=0), tick=0, allow_fetch=False)
+        self.assertEqual(len(out.splitlines()), 1)
+
+    def test_unknown_pokemon_falls_back_to_one_line(self):
+        out = p.status(40, self.cfg(pokemon="eevee"), tick=0, allow_fetch=False)
+        self.assertEqual(len(out.splitlines()), 1)
+        self.assertIn("EEVEE", p.ANSI_RE.sub("", out))
+
+    def test_frames_are_cached(self):
+        p.frames_for(25, False, 4)
+        self.assertTrue((self.cache / "frames" / "25-4.json").exists())
+
+    def test_cli_with_remaining_flag(self):
+        buf = io.StringIO()
+        with mock.patch.dict(os.environ, {"POKEMON": "pikachu"}), redirect_stdout(buf):
+            p.main(["--remaining", "12"])
+        self.assertIn("12%", p.ANSI_RE.sub("", buf.getvalue()))
+
+    def test_cli_reads_stdin(self):
+        buf = io.StringIO()
+        stdin = io.StringIO(json.dumps({"context_window": {"used_percentage": 70}}))
+        with mock.patch.object(sys, "stdin", stdin), redirect_stdout(buf):
+            p.main([])
+        self.assertIn("30%", p.ANSI_RE.sub("", buf.getvalue()))
+
+    def test_bad_json_never_crashes(self):
+        buf = io.StringIO()
+        with mock.patch.object(sys, "stdin", io.StringIO("{oops")), redirect_stdout(buf):
+            self.assertEqual(p.main([]), 0)
+        self.assertIn("100%", p.ANSI_RE.sub("", buf.getvalue()))
+
+
+class Settings(unittest.TestCase):
+    def test_merge_keeps_other_keys_and_backs_up(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "settings.json"
+            path.write_text(json.dumps({"model": "opus", "statusLine": {"type": "command", "command": "old"}}))
+            prev, backup = p.merge_status_line(path, "new-cmd")
+            data = json.loads(path.read_text())
+            self.assertEqual(data["model"], "opus")
+            self.assertEqual(data["statusLine"]["command"], "new-cmd")
+            self.assertEqual(prev["command"], "old")
+            self.assertTrue(backup.exists())
+
+    def test_merge_creates_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "sub" / "settings.json"
+            p.merge_status_line(path, "cmd", {"experimental": True})
+            data = json.loads(path.read_text())
+            self.assertTrue(data["experimental"])
+
+    def test_merge_refuses_invalid_json(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "settings.json"
+            path.write_text("{not json")
+            with self.assertRaises(SystemExit):
+                p.merge_status_line(path, "cmd")
+            self.assertEqual(path.read_text(), "{not json")
+
+    def test_config_env_overrides(self):
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(p, "CFG_FILE", Path(d) / "config.json"), \
+                mock.patch.dict(os.environ, {"POKEMON": "Mr Mime", "POKEMON_SIZE": "6", "POKEMON_SHINY": "on"}):
+            cfg = p.load_config()
+        self.assertEqual(cfg["pokemon"], "mr-mime")
+        self.assertEqual(cfg["size"], 6)
+        self.assertTrue(cfg["shiny"])
+
+
+class Picker(unittest.TestCase):
+    def setUp(self):
+        species = [(1, "bulbasaur"), (4, "charmander"), (25, "pikachu"), (152, "chikorita"), (906, "sprigatito")]
+        self.pk = p.Picker(species, dict(p.DEFAULTS))
+
+    def test_starts_on_current_pokemon(self):
+        self.assertEqual(self.pk.items()[self.pk.sel][1], "pikachu")
+
+    def test_search(self):
+        self.pk.query = "char"
+        self.assertEqual([n for _, n in self.pk.items()], ["charmander"])
+        self.pk.query = "#152"
+        self.assertEqual([n for _, n in self.pk.items()], ["chikorita"])
+
+    def test_region_tabs(self):
+        self.pk.tab = 2  # Johto
+        self.assertEqual([n for _, n in self.pk.items()], ["chikorita"])
+        self.pk.tab = len(p.REGIONS)  # Paldea
+        self.assertEqual([n for _, n in self.pk.items()], ["sprigatito"])
+
+    def test_draw_fits_screen(self):
+        lines = self.pk.draw(80, 24)
+        self.assertLessEqual(len(lines), 24)
+
+
+if __name__ == "__main__":
+    unittest.main()

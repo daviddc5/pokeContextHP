@@ -148,7 +148,7 @@ class Rendering(unittest.TestCase):
     def test_party_prefers_icon(self):
         (self.cache / "sprites" / "25-icon.png").write_bytes((FIX / "blob_rgba.png").read_bytes())
         p.status(50, self.cfg(style="party"), tick=0, allow_fetch=False)
-        self.assertTrue((self.cache / "frames" / "v2-25-icon-1.json").exists())
+        self.assertTrue((self.cache / "frames" / "v2-25-icon-2.json").exists())
 
     def test_full_icon_is_pixel_exact(self):
         data = (FIX / "icon_40x30.png").read_bytes()
@@ -168,12 +168,27 @@ class Rendering(unittest.TestCase):
         self.assertEqual(px[0], outline)                       # top-left corner
         self.assertEqual(px[(th - 1) * tw + tw - 1], outline)  # bottom-right corner
 
-    def test_tall_icon_sticks_up_above_panel(self):
+    def test_height_never_changes_between_frames(self):
         (self.cache / "sprites" / "25-icon.png").write_bytes((FIX / "icon_40x30.png").read_bytes())
-        out = p.status(50, self.cfg(style="party"), tick=0, allow_fetch=False)
-        self.assertGreater(len(out.splitlines()), 6)
-        small = p.status(50, self.cfg(style="party", icon="small"), tick=0, allow_fetch=False)
-        self.assertLess(len(small.splitlines()), len(out.splitlines()))
+        for icon in ("small", "tiny", "full", "sprite"):
+            heights = {len(p.status(pct, self.cfg(style="party", icon=icon), tick=t, allow_fetch=False).splitlines())
+                       for t in range(6) for pct in (90, 15, 3)}
+            self.assertEqual(len(heights), 1, (icon, heights))
+
+    def test_sprite_stays_inside_the_panel(self):
+        (self.cache / "sprites" / "25-icon.png").write_bytes((FIX / "icon_40x30.png").read_bytes())
+        for t in (0, 1):
+            out = p.status(50, self.cfg(style="party"), tick=t, allow_fetch=False)
+            first = out.splitlines()[0]
+            # the top line is the panel's edge colour all the way across
+            self.assertNotIn("16;32;31", first)
+
+    def test_icon_sizes_order(self):
+        (self.cache / "sprites" / "25-icon.png").write_bytes((FIX / "icon_40x30.png").read_bytes())
+        h = {i: len(p.status(50, self.cfg(style="party", icon=i), tick=0, allow_fetch=False).splitlines())
+             for i in ("tiny", "small", "full")}
+        self.assertLessEqual(h["tiny"], h["small"])
+        self.assertLess(h["small"], h["full"])
 
     def test_sprite_mode_uses_native_animated_frames(self):
         out0 = p.status(50, self.cfg(style="party", icon="sprite"), tick=0, allow_fetch=False)

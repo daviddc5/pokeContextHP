@@ -5,17 +5,15 @@ Your context window as a Pokémon's HP, right in your terminal's status line.
 pokeContextHP is a status line for **Claude Code** and **GitHub Copilot CLI**. After each turn it reads how much of the context window is left and draws your chosen Pokémon as pixel art beside an HP bar. When HP runs low, it tells you to wrap up and start a fresh conversation.
 
 ```
-  (icon)
-  (icon)
- ▄(icon)▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▄
- (icon)        PIKACHU
- (icon)        HP ███████████████░░░░░░░░
- (icon)        Lv33            130k/ 200k
+ ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
+ (icon)      PIKACHU
+ (icon)      HP ███████████████░░░░░░░░
+ (icon)      Lv33            130k/ 200k
  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
  ▸ Warming up.
 ```
 
-The default look is one slot from the party screen of the DS-era handheld games: a blue panel with PokeAPI's party icon of your Pokémon standing on it at its native pixel size and hopping once a second, the name, an HP tag and two-tone bar, the level, and the context left in tokens where the games show HP numbers. Underneath, the nudge sits on your terminal's own background. The panel's edge turns orange when HP is low and the whole card turns red when your Pokémon faints.
+The default look is one slot from the party screen of the DS-era handheld games: a blue panel with PokeAPI's party icon of your Pokémon inside it, hopping once a second, the name, an HP tag and two-tone bar, the level, and the context left in tokens where the games show HP numbers. Underneath, the nudge sits on your terminal's own background. The panel's edge turns orange when HP is low and the whole card turns red when your Pokémon faints.
 
 Two other styles are available: `battle` (a framed HP box with a larger sprite beside it) and `classic` (plain text beside the sprite).
 
@@ -84,7 +82,7 @@ python3 ~/.claude/pokecontexthp.py set pokemon gengar
 | --- | --- |
 | `set pokemon NAME` | Any Pokémon by name or Pokédex number |
 | `set style party\|battle\|classic` | Party card (default), battle HP box, or plain text |
-| `set icon full\|small\|sprite` | Party icon at native size (default), halved for a shorter card, or the full animated Gen V sprite at native size |
+| `set icon small\|tiny\|full\|sprite` | Party icon halved (default), a third (shortest card), at native size, or the full animated Gen V sprite at native size. The card grows to fit; its height never changes between frames. |
 | `set size 3\|4\|6\|8` | Sprite height in lines for the battle and classic styles (default 4) |
 | `set size 0` | Text only, one line, no sprite |
 | `set shiny on` | Use the shiny sprite |

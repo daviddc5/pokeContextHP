@@ -50,8 +50,9 @@ REGIONS = [
 ]
 
 DEFAULTS = {"pokemon": "pikachu", "size": 4, "shiny": False, "animate": True, "style": "party",
-            "icon": "full"}
-ICON_SIZES = ("full", "small", "sprite")
+            "icon": "small"}
+ICON_SIZES = ("small", "tiny", "full", "sprite")
+ICON_FACTOR = {"full": 1, "small": 2, "tiny": 3}
 SIZES = (3, 4, 6, 8)
 STYLES = ("party", "battle", "classic")
 
@@ -753,8 +754,9 @@ LV_INK = (205, 226, 238)
 def party_card(name, pct, window=None, sprite=None, tick=0, hop=True):
     """One slot from the DS-era party screen, with the nudge underneath.
 
-    The panel is always 5 lines; a tall icon stands on its lower half and
-    sticks up above it, like the icons on the handheld party screen.
+    The Pokémon sits fully inside the panel, and the panel's height depends
+    only on the sprite's size, never on the animation frame, so the status
+    line keeps a constant height and nothing around it jumps.
     """
     _, label, _, msg = tier_for(pct)
     fainted, low = label == "fainted", label == "low"
@@ -763,11 +765,11 @@ def party_card(name, pct, window=None, sprite=None, tick=0, hop=True):
     sw, sh, spx = sprite if sprite else (8, 0, [])
     tx = 2 + sw + 2                     # first text column
     C = max(41, tx + 2 + 24)            # card width in columns
-    PH = max(12, sh + 4)                # canvas height in pixels
+    PH = max(10, sh + 4)                # border, sprite, one pixel to hop, border
     PH += PH % 2
-    R = PH // 2                         # canvas height in lines
-    top, bot = PH - 10, PH - 1          # panel spans the last 10 pixels
-    text_line = top // 2 + 1            # first of the three text lines
+    R = PH // 2                         # card height in lines
+    top, bot = 0, PH - 1
+    text_line = max(1, (R - 3) // 2)    # three text lines, centred
 
     canvas = [[None] * C for _ in range(PH)]
     for y in range(top, bot + 1):
@@ -777,7 +779,7 @@ def party_card(name, pct, window=None, sprite=None, tick=0, hop=True):
             canvas[y][x] = edge if (y in (top, bot) or x in (0, C - 1)) else panel
     if spx:
         effect = "fainted" if fainted else "flash" if low and tick % 2 else None
-        y0 = bot - 1 - sh - (tick % 2 if hop else 0)  # stands in the panel and hops
+        y0 = bot - sh - (tick % 2 if hop else 0)  # stands on the bottom edge, hops 1 px
         for y in range(sh):
             for x in range(sw):
                 c = apply_effect(spx[y * sw + x], effect)
@@ -829,8 +831,6 @@ def party_card(name, pct, window=None, sprite=None, tick=0, hop=True):
             else:
                 parts.append(RESET + " ")
         lines.append("".join(parts) + RESET)
-    while lines and not ANSI_RE.sub("", lines[0]).strip():
-        lines.pop(0)                    # no empty rows above a short icon
 
     # The nudge sits on the terminal's own background, like battle text.
     ink = RED if fainted else PINK if low else SOFT
@@ -889,7 +889,7 @@ def party_status(pct, cfg, tick=None, allow_fetch=True, window=None):
     if pid is not None:
         for icon in ((False,) if use_full_sprite else (True, False)):
             try:
-                rows = (1 if cfg.get("icon") == "full" else 2) if icon else 4
+                rows = ICON_FACTOR.get(cfg.get("icon"), 2) if icon else 4
                 sprite = frames_for(pid, False if icon else cfg["shiny"], rows, icon,
                                     native=use_full_sprite)
             except (OSError, ValueError):
@@ -1036,7 +1036,7 @@ def ensure_sprite(cfg, quiet=False):
 
 def cmd_set(argv):
     if len(argv) != 2:
-        print("usage: set pokemon NAME | set style party|battle|classic | set icon full|small|sprite | set size 3|4|6|8|0 | set shiny on|off | set animate on|off")
+        print("usage: set pokemon NAME | set style party|battle|classic | set icon small|tiny|full|sprite | set size 3|4|6|8|0 | set shiny on|off | set animate on|off")
         return 2
     key, val = argv[0].lower(), argv[1]
     cfg = load_config()
@@ -1056,7 +1056,7 @@ def cmd_set(argv):
         cfg["size"] = int(val)
     elif key == "icon":
         if val.lower() not in ICON_SIZES:
-            print("icon must be full, small or sprite")
+            print("icon must be small, tiny, full or sprite")
             return 2
         cfg["icon"] = val.lower()
     elif key == "style":

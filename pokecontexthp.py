@@ -13,7 +13,7 @@ Usage:
   pokecontexthp.py                  status line mode (JSON on stdin)
   pokecontexthp.py --remaining 42   status line for a given percentage
   pokecontexthp.py pick             interactive picker (search, regions)
-  pokecontexthp.py set KEY VALUE    pokemon | style | icon | size | space | shiny | animate | evolve
+  pokecontexthp.py set KEY VALUE    pokemon | style | icon | size | space | fallback | shiny | animate | evolve
   pokecontexthp.py preview          show all five states
   pokecontexthp.py install          register in ~/.claude/settings.json
   pokecontexthp.py uninstall        remove it again
@@ -51,7 +51,8 @@ REGIONS = [
 ]
 
 DEFAULTS = {"pokemon": "pikachu", "size": 4, "shiny": False, "animate": True, "style": "party",
-            "icon": "full", "evolve": True, "space": 25}
+            "icon": "full", "evolve": True, "space": 25, "fallback": "hide"}
+FALLBACKS = ("hide", "line")
 ICON_SIZES = ("full", "medium", "small", "tiny", "sprite")
 ICON_FACTOR = {"full": 1, "medium": 1.5, "small": 2, "tiny": 3}
 SIZES = (3, 4, 6, 8)
@@ -112,6 +113,10 @@ def load_config():
         cfg["space"] = max(0, min(100, int(cfg.get("space", DEFAULTS["space"]))))
     except (TypeError, ValueError):
         cfg["space"] = DEFAULTS["space"]
+    if env.get("POKEMON_FALLBACK", "").lower() in FALLBACKS:
+        cfg["fallback"] = env["POKEMON_FALLBACK"].lower()
+    if cfg.get("fallback") not in FALLBACKS:
+        cfg["fallback"] = DEFAULTS["fallback"]
     if env.get("POKEMON_ICON", "").lower() in ICON_SIZES:
         cfg["icon"] = env["POKEMON_ICON"].lower()
     if cfg.get("icon") not in ICON_SIZES:
@@ -1157,10 +1162,12 @@ def _candidates(cfg):
     style = cfg.get("style", "party")
     out = [cfg]
     if style == "party":
-        order = ["sprite", "full", "medium", "small", "tiny"]
-        cur = cfg.get("icon", "small")
-        start = order.index(cur) + 1 if cur in order else 0
-        out += [dict(cfg, icon=i) for i in order[start:]]
+        # Step down only to sizes that still look good; small and tiny are
+        # used only if you pick them yourself.
+        order = ["sprite", "full", "medium"]
+        cur = cfg.get("icon", "full")
+        if cur in order:
+            out += [dict(cfg, icon=i) for i in order[order.index(cur) + 1:]]
     elif cfg.get("size", 4) > 0:
         out += [dict(cfg, size=r) for r in (8, 6, 4, 3) if r < cfg["size"]]
     return out
@@ -1171,9 +1178,10 @@ def status(pct, cfg, tick=None, allow_fetch=True, window=None, session=None, siz
 
     size: (columns, lines) of the terminal, "auto" to detect, or None to skip
     fitting. The card only appears when it fits in `space`% of the terminal's
-    height (default 25) and its width; otherwise a smaller icon, and finally a
-    single line, is used, so it helps when there's room and stays out of the
-    way when there isn't.
+    height (default 25) and its width, stepping down to a medium icon if
+    needed. If even that doesn't fit, nothing is shown (fallback "hide") or a
+    single line (fallback "line"), so it helps when there's room and stays out
+    of the way when there isn't.
     """
     info = progress(cfg, pct, session, allow_fetch)
     _RENDER.update(level=info["level"], msg=info["msg"])
@@ -1193,6 +1201,8 @@ def status(pct, cfg, tick=None, allow_fetch=True, window=None, session=None, siz
                 rows = out.splitlines()
                 if len(rows) <= budget and max(visible_len(r) for r in rows) <= cols:
                     return out
+        if cfg.get("fallback", "hide") == "hide":
+            return ""
         one = _status(pct, dict(cfg, size=0), tick, allow_fetch, window)
         return truncate_visible(one, max(1, cols - 1))
     finally:
@@ -1274,7 +1284,9 @@ def run_status(argv):
         session = payload.get("session_id") or payload.get("sessionId")
         # No session id? The CLI process that runs us lasts one session.
         session = str(session) if session else "ppid-%d" % os.getppid()
-    sys.stdout.write(status(pct, cfg, window=window, session=session) + "\n")
+    out = status(pct, cfg, window=window, session=session)
+    if out:  # an empty status line takes no space at all
+        sys.stdout.write(out + "\n")
     return 0
 
 
@@ -1356,7 +1368,7 @@ def ensure_sprite(cfg, quiet=False):
 
 def cmd_set(argv):
     if len(argv) != 2:
-        print("usage: set pokemon NAME | set style party|battle|classic | set icon full|medium|small|tiny|sprite | set size 3|4|6|8|0 | set shiny on|off | set animate on|off | set evolve on|off | set space 0-100")
+        print("usage: set pokemon NAME | set style party|battle|classic | set icon full|medium|small|tiny|sprite | set size 3|4|6|8|0 | set shiny on|off | set animate on|off | set evolve on|off | set space 0-100 | set fallback hide|line")
         return 2
     key, val = argv[0].lower(), argv[1]
     cfg = load_config()
@@ -1384,6 +1396,11 @@ def cmd_set(argv):
             print("style must be battle or classic")
             return 2
         cfg["style"] = val.lower()
+    elif key == "fallback":
+        if val.lower() not in FALLBACKS:
+            print("fallback must be hide (show nothing when the card doesn't fit) or line (show one line)")
+            return 2
+        cfg["fallback"] = val.lower()
     elif key == "space":
         if not val.isdigit() or not 0 <= int(val) <= 100:
             print("space is a percentage of the terminal's height, 0 to 100 (0 = always one line)")

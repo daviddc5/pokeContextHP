@@ -24,7 +24,13 @@ Two other styles are available: `battle` (a framed HP box with a larger sprite b
 
 ## Fits your terminal
 
-The card is a bonus, so it only appears when there's room. By default it may use up to a quarter of the terminal's height: in a tall window you get the full card, in a medium one a smaller icon, and in a short or narrow pane it collapses to a single line (`PIKACHU  HP ███████░░░ 42%  Working hard!`), cut to the window's width. Change the share with `set space 15` (a percentage of the height), or `set space 0` for always one line. The size comes from the `COLUMNS` and `LINES` that Claude Code passes, or from the terminal itself.
+The card is a bonus, so it only appears when there's room for it to look good. By default it may use up to a quarter of the terminal's height. If the full-size icon doesn't fit, it tries the medium one; if that doesn't fit either, nothing is shown and your terminal space is left alone. Resize the pane and it comes back on the next refresh.
+
+- `set space 35` lets it use more of the height (a percentage).
+- `set fallback line` shows a one-line summary instead of nothing when the card doesn't fit (`PIKACHU  HP ███████░░░ 42%  Working hard!`).
+- Picking `set icon small` or `set icon tiny` yourself allows those sizes too.
+
+The size comes from the `COLUMNS` and `LINES` that Claude Code passes, or from the terminal itself.
 
 ## Levels and evolution
 
@@ -100,7 +106,8 @@ python3 ~/.claude/pokecontexthp.py set pokemon gengar
 | `set shiny on` | Use the shiny sprite |
 | `set animate off` | Hold the first frame |
 | `set evolve off` | Keep the Pokémon you picked; don't evolve it |
-| `set space 0-100` | Most of the terminal's height the card may use, in percent (default 25; 0 = always one line) |
+| `set space 0-100` | Most of the terminal's height the card may use, in percent (default 25) |
+| `set fallback hide\|line` | When the card doesn't fit: show nothing (default) or one line |
 
 Settings live in `~/.config/pokecontexthp/config.json`. Environment variables override them: `POKEMON`, `POKEMON_SIZE`, `POKEMON_STYLE`, `POKEMON_SHINY`, and `POKEMON_SPRITE=off`.
 

@@ -235,27 +235,45 @@ class Rendering(unittest.TestCase):
         out = p.status(50, self.cfg(style="party"), tick=0, allow_fetch=False, size=(120, 60))
         self.assertGreater(len(out.splitlines()), 3)
 
-    def test_responsive_steps_down_icon_size(self):
+    def test_responsive_steps_down_to_medium_only(self):
         (self.cache / "sprites" / "25-icon.png").write_bytes((FIX / "icon_40x30.png").read_bytes())
-        full = p.status(50, self.cfg(style="party", icon="full"), tick=0, allow_fetch=False, size=None)
-        fitted = p.status(50, self.cfg(style="party", icon="full"), tick=0, allow_fetch=False, size=(120, 32))
-        self.assertLess(len(fitted.splitlines()), len(full.splitlines()))
-        self.assertLessEqual(len(fitted.splitlines()), 8)
+        cfg = self.cfg(style="party", icon="full")
+        full = p.status(50, cfg, tick=0, allow_fetch=False, size=None)
+        medium = p.status(50, dict(cfg, icon="medium"), tick=0, allow_fetch=False, size=None)
+        rows = len(medium.splitlines())
+        fitted = p.status(50, cfg, tick=0, allow_fetch=False, size=(120, rows * 4))
+        self.assertEqual(fitted, medium)
+        self.assertLess(rows, len(full.splitlines()))
+        # one row short of medium: small is not used, the card is hidden
+        self.assertEqual(p.status(50, cfg, tick=0, allow_fetch=False, size=(120, rows * 4 - 4)), "")
 
-    def test_responsive_short_terminal_is_one_line(self):
-        out = p.status(50, self.cfg(style="party"), tick=0, allow_fetch=False, size=(120, 20))
+    def test_short_terminal_hides_by_default(self):
+        self.assertEqual(p.status(50, self.cfg(style="party"), tick=0, allow_fetch=False, size=(120, 20)), "")
+
+    def test_fallback_line(self):
+        out = p.status(50, self.cfg(style="party", fallback="line"), tick=0, allow_fetch=False, size=(120, 20))
         self.assertEqual(len(out.splitlines()), 1)
         self.assertIn("PIKACHU", p.ANSI_RE.sub("", out))
+        narrow = p.status(50, self.cfg(style="party", fallback="line"), tick=0, allow_fetch=False, size=(30, 80))
+        self.assertLessEqual(p.visible_len(narrow.splitlines()[0]), 29)
 
-    def test_responsive_narrow_terminal_is_cut_to_width(self):
-        out = p.status(50, self.cfg(style="party"), tick=0, allow_fetch=False, size=(30, 80))
-        lines = out.splitlines()
-        self.assertEqual(len(lines), 1)
-        self.assertLessEqual(p.visible_len(lines[0]), 29)
+    def test_picking_small_still_allows_small(self):
+        (self.cache / "sprites" / "25-icon.png").write_bytes((FIX / "icon_40x30.png").read_bytes())
+        small = p.status(50, self.cfg(style="party", icon="small"), tick=0, allow_fetch=False, size=None)
+        rows = len(small.splitlines())
+        out = p.status(50, self.cfg(style="party", icon="small"), tick=0, allow_fetch=False, size=(120, rows * 4))
+        self.assertEqual(out, small)
 
-    def test_space_zero_means_one_line(self):
-        out = p.status(50, self.cfg(style="party", space=0), tick=0, allow_fetch=False, size=(200, 100))
-        self.assertEqual(len(out.splitlines()), 1)
+    def test_space_zero_hides(self):
+        self.assertEqual(p.status(50, self.cfg(style="party", space=0), tick=0, allow_fetch=False, size=(200, 100)), "")
+
+    def test_hidden_card_prints_nothing(self):
+        buf = io.StringIO()
+        stdin = io.StringIO(json.dumps({"context_window": {"remaining_percentage": 50}}))
+        with mock.patch.object(p, "term_size", lambda: (120, 10)), \
+                mock.patch.object(sys, "stdin", stdin), redirect_stdout(buf):
+            p.main([])
+        self.assertEqual(buf.getvalue(), "")
 
     def test_size_detected_from_env(self):
         with mock.patch.dict(os.environ, {"COLUMNS": "100", "LINES": "40"}):

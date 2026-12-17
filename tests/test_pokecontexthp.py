@@ -70,6 +70,12 @@ class Payload(unittest.TestCase):
     def test_remaining(self):
         self.assertEqual(p.remaining_from({"context_window": {"remaining_percentage": 42}}), 42)
 
+    def test_tokens_fallback(self):
+        cw = {"context_window_size": 200000,
+              "current_usage": {"input_tokens": 30000, "cache_read_input_tokens": 20000,
+                                "cache_creation_input_tokens": 10000, "output_tokens": 5000}}
+        self.assertEqual(p.remaining_from({"context_window": cw}), 70)
+
     def test_used_fallback(self):
         self.assertEqual(p.remaining_from({"context_window": {"used_percentage": 30}}), 70)
 
@@ -116,7 +122,8 @@ class Rendering(unittest.TestCase):
         (self.cache / "species.json").write_text(json.dumps([[25, "pikachu"], [133, "eevee"]]))
         self.patches = [mock.patch.object(p, "CACHE_DIR", self.cache),
                         mock.patch.object(p, "spawn_fetch", lambda *a, **k: None),
-                        mock.patch.object(p, "CFG_FILE", self.cache / "config.json")]
+                        mock.patch.object(p, "CFG_FILE", self.cache / "config.json"),
+                        mock.patch.object(p, "term_size", lambda: None)]
         for pt in self.patches:
             pt.start()
 
@@ -199,6 +206,37 @@ class Rendering(unittest.TestCase):
         box = p.bbox(w, h, frames)
         d = json.loads((self.cache / "frames" / "v2-25-native-4.json").read_text())
         self.assertEqual((d["w"], d["h"]), (box[2], box[3]))  # not scaled
+
+    def test_responsive_big_terminal_shows_card(self):
+        (self.cache / "sprites" / "25-icon.png").write_bytes((FIX / "icon_40x30.png").read_bytes())
+        out = p.status(50, self.cfg(style="party"), tick=0, allow_fetch=False, size=(120, 60))
+        self.assertGreater(len(out.splitlines()), 3)
+
+    def test_responsive_steps_down_icon_size(self):
+        (self.cache / "sprites" / "25-icon.png").write_bytes((FIX / "icon_40x30.png").read_bytes())
+        full = p.status(50, self.cfg(style="party", icon="full"), tick=0, allow_fetch=False, size=None)
+        fitted = p.status(50, self.cfg(style="party", icon="full"), tick=0, allow_fetch=False, size=(120, 32))
+        self.assertLess(len(fitted.splitlines()), len(full.splitlines()))
+        self.assertLessEqual(len(fitted.splitlines()), 8)
+
+    def test_responsive_short_terminal_is_one_line(self):
+        out = p.status(50, self.cfg(style="party"), tick=0, allow_fetch=False, size=(120, 20))
+        self.assertEqual(len(out.splitlines()), 1)
+        self.assertIn("PIKACHU", p.ANSI_RE.sub("", out))
+
+    def test_responsive_narrow_terminal_is_cut_to_width(self):
+        out = p.status(50, self.cfg(style="party"), tick=0, allow_fetch=False, size=(30, 80))
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertLessEqual(p.visible_len(lines[0]), 29)
+
+    def test_space_zero_means_one_line(self):
+        out = p.status(50, self.cfg(style="party", space=0), tick=0, allow_fetch=False, size=(200, 100))
+        self.assertEqual(len(out.splitlines()), 1)
+
+    def test_size_detected_from_env(self):
+        with mock.patch.dict(os.environ, {"COLUMNS": "100", "LINES": "40"}):
+            self.assertEqual(p.real_term_size(), (100, 40))
 
     def test_message_has_no_box(self):
         out = p.status(50, self.cfg(style="party"), tick=0, allow_fetch=False)
@@ -338,7 +376,8 @@ class Evolution(unittest.TestCase):
         (chains / "4.json").write_text(json.dumps(p.parse_chain(CHARMANDER, 4)))
         (chains / "25.json").write_text(json.dumps(p.parse_chain(PICHU, 25)))
         self.patches = [mock.patch.object(p, "CACHE_DIR", self.cache),
-                        mock.patch.object(p, "spawn_fetch", lambda *a, **k: None)]
+                        mock.patch.object(p, "spawn_fetch", lambda *a, **k: None),
+                        mock.patch.object(p, "term_size", lambda: None)]
         for pt in self.patches:
             pt.start()
 

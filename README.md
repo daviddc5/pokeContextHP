@@ -22,6 +22,10 @@ Two other styles are available: `battle` (a framed HP box with a larger sprite b
 - Animated Gen V sprites for #1–649, static sprites for everything after
 - A terminal picker with search and Pokédex tabs by region
 
+## Fits your terminal
+
+The card is a bonus, so it only appears when there's room. By default it may use up to a quarter of the terminal's height: in a tall window you get the full card, in a medium one a smaller icon, and in a short or narrow pane it collapses to a single line (`PIKACHU  HP ███████░░░ 42%  Working hard!`), cut to the window's width. Change the share with `set space 15` (a percentage of the height), or `set space 0` for always one line. The size comes from the `COLUMNS` and `LINES` that Claude Code passes, or from the terminal itself.
+
 ## Levels and evolution
 
 Your Pokémon grows as the conversation does. Every new chat starts at **Lv5**, and the level climbs towards **Lv100** as the context window fills, while HP drains.
@@ -96,18 +100,19 @@ python3 ~/.claude/pokecontexthp.py set pokemon gengar
 | `set shiny on` | Use the shiny sprite |
 | `set animate off` | Hold the first frame |
 | `set evolve off` | Keep the Pokémon you picked; don't evolve it |
+| `set space 0-100` | Most of the terminal's height the card may use, in percent (default 25; 0 = always one line) |
 
 Settings live in `~/.config/pokecontexthp/config.json`. Environment variables override them: `POKEMON`, `POKEMON_SIZE`, `POKEMON_STYLE`, `POKEMON_SHINY`, and `POKEMON_SPRITE=off`.
 
 ## Using it elsewhere
 
-The status line reads JSON on stdin and looks for `context_window.remaining_percentage`, falling back to `100 - used_percentage`. Early in a session, when both are null, it shows full HP. To drive it from anything else (tmux, a shell prompt, another tool), pass the number yourself:
+The status line reads JSON on stdin and looks for `context_window.remaining_percentage`, falling back to `100 - used_percentage`, and then to the live token counts in `context_window.current_usage` divided by `context_window_size` (Copilot CLI sends these). Early in a session, when there's nothing yet, it shows full HP. To drive it from anything else (tmux, a shell prompt, another tool), pass the number yourself:
 
 ```sh
 python3 ~/.claude/pokecontexthp.py --remaining 42
 ```
 
-Set `POKECONTEXTHP_DEBUG=1` to save the last payload to `~/.cache/pokecontexthp/last-payload.json`, which is handy when wiring it into a new tool.
+The last payload is always saved to `~/.cache/pokecontexthp/last-payload.json` (overwritten each run), which is handy when wiring it into a new tool or checking why HP isn't moving.
 
 ## How it works
 

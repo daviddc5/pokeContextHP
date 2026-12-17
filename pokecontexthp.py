@@ -13,7 +13,7 @@ Usage:
   pokecontexthp.py                  status line mode (JSON on stdin)
   pokecontexthp.py --remaining 42   status line for a given percentage
   pokecontexthp.py pick             interactive picker (search, regions)
-  pokecontexthp.py set KEY VALUE    pokemon | style | icon | size | shiny | animate | evolve
+  pokecontexthp.py set KEY VALUE    pokemon | style | icon | size | space | shiny | animate | evolve
   pokecontexthp.py preview          show all five states
   pokecontexthp.py install          register in ~/.claude/settings.json
   pokecontexthp.py uninstall        remove it again
@@ -50,7 +50,7 @@ REGIONS = [
 ]
 
 DEFAULTS = {"pokemon": "pikachu", "size": 4, "shiny": False, "animate": True, "style": "party",
-            "icon": "small", "evolve": True}
+            "icon": "small", "evolve": True, "space": 25}
 ICON_SIZES = ("small", "tiny", "full", "sprite")
 ICON_FACTOR = {"full": 1, "small": 2, "tiny": 3}
 SIZES = (3, 4, 6, 8)
@@ -105,6 +105,12 @@ def load_config():
         cfg["style"] = env["POKEMON_STYLE"].lower()
     if cfg.get("style") not in STYLES:
         cfg["style"] = DEFAULTS["style"]
+    if env.get("POKEMON_SPACE", "").isdigit():
+        cfg["space"] = int(env["POKEMON_SPACE"])
+    try:
+        cfg["space"] = max(0, min(100, int(cfg.get("space", DEFAULTS["space"]))))
+    except (TypeError, ValueError):
+        cfg["space"] = DEFAULTS["space"]
     if env.get("POKEMON_ICON", "").lower() in ICON_SIZES:
         cfg["icon"] = env["POKEMON_ICON"].lower()
     if cfg.get("icon") not in ICON_SIZES:
@@ -160,9 +166,30 @@ def remaining_from(payload):
         if u is not None and scope is not payload:
             return clamp(100 - u)
     # A bare used_percentage elsewhere could be a rate limit, so only trust
-    # it inside context_window (handled above). Early in a session both
-    # values can be null: show full HP.
+    # it inside context_window (handled above).
+    # No percentages: work it out from the live token counts, which some CLIs
+    # send as context_window.current_usage (Copilot CLI does).
+    cw = payload.get("context_window")
+    if isinstance(cw, dict):
+        size = _num(cw.get("context_window_size")) or _num(cw.get("max_tokens")) or _num(cw.get("limit"))
+        used = None
+        cu = cw.get("current_usage")
+        if isinstance(cu, dict):
+            parts = [_num(v) for k, v in cu.items() if "input" in k and _num(v) is not None]
+            used = sum(parts) if parts else None
+        elif _num(cu) is not None:
+            used = _num(cu)
+        for k in ("used_tokens", "tokens_used", "current_tokens"):
+            if used is None and _num(cw.get(k)) is not None:
+                used = _num(cw.get(k))
+        if used is not None and size:
+            return clamp(100 - used * 100.0 / size)
+    # Early in a session there may be nothing yet: show full HP.
     return 100.0
+
+
+def _num(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
 def window_size_from(payload):
@@ -1075,12 +1102,91 @@ def party_status(pct, cfg, tick=None, allow_fetch=True, window=None):
                                  hop=not (use_full_sprite and sprite and len(sprite[2]) > 1)))
 
 
-def status(pct, cfg, tick=None, allow_fetch=True, window=None, session=None):
-    """Return the status line text for a remaining percentage."""
+def term_size():
+    """(columns, lines) of the terminal the CLI runs in, or None if unknown.
+
+    Claude Code passes COLUMNS and LINES. Otherwise ask the terminal itself,
+    which works even though our stdout is a pipe.
+    """
+    cols, lines = os.environ.get("COLUMNS", ""), os.environ.get("LINES", "")
+    if cols.isdigit() and lines.isdigit():
+        return int(cols), int(lines)
+    if os.name != "nt":
+        try:
+            fd = os.open("/dev/tty", os.O_RDONLY | getattr(os, "O_NOCTTY", 0))
+            try:
+                sz = os.get_terminal_size(fd)
+                return sz.columns, sz.lines
+            finally:
+                os.close(fd)
+        except OSError:
+            pass
+    return None
+
+
+real_term_size = term_size
+
+
+def truncate_visible(text, width):
+    """Cut a line to `width` visible characters, keeping colour codes intact."""
+    out, n = [], 0
+    for part in re.split(r"(\x1b\[[0-9;]*m)", text):
+        if not part:
+            continue
+        if part.startswith("\x1b["):
+            out.append(part)
+            continue
+        room = width - n
+        if room <= 0:
+            break
+        out.append(part[:room])
+        n += min(len(part), room)
+    return "".join(out) + RESET
+
+
+def _candidates(cfg):
+    """The configured look first, then smaller versions of it."""
+    style = cfg.get("style", "party")
+    out = [cfg]
+    if style == "party":
+        order = ["sprite", "full", "small", "tiny"]
+        cur = cfg.get("icon", "small")
+        start = order.index(cur) + 1 if cur in order else 0
+        out += [dict(cfg, icon=i) for i in order[start:]]
+    elif cfg.get("size", 4) > 0:
+        out += [dict(cfg, size=r) for r in (8, 6, 4, 3) if r < cfg["size"]]
+    return out
+
+
+def status(pct, cfg, tick=None, allow_fetch=True, window=None, session=None, size="auto"):
+    """Return the status line text for a remaining percentage.
+
+    size: (columns, lines) of the terminal, "auto" to detect, or None to skip
+    fitting. The card only appears when it fits in `space`% of the terminal's
+    height (default 25) and its width; otherwise a smaller icon, and finally a
+    single line, is used, so it helps when there's room and stays out of the
+    way when there isn't.
+    """
     info = progress(cfg, pct, session, allow_fetch)
     _RENDER.update(level=info["level"], msg=info["msg"])
+    cfg = dict(cfg, pokemon=info["name"])
     try:
-        return _status(pct, dict(cfg, pokemon=info["name"]), tick, allow_fetch, window)
+        if size == "auto":
+            size = term_size()
+        if not size:
+            return _status(pct, cfg, tick, allow_fetch, window)
+        cols, lines = size
+        budget = int(lines * cfg.get("space", 25) / 100)
+        if tick is None:
+            tick = next_frame()
+        if cfg.get("size", 4) > 0:
+            for c in _candidates(cfg):
+                out = _status(pct, c, tick, allow_fetch, window)
+                rows = out.splitlines()
+                if len(rows) <= budget and max(visible_len(r) for r in rows) <= cols:
+                    return out
+        one = _status(pct, dict(cfg, size=0), tick, allow_fetch, window)
+        return truncate_visible(one, max(1, cols - 1))
     finally:
         _RENDER.update(level=None, msg=None)
 
@@ -1148,12 +1254,13 @@ def run_status(argv):
             payload = json.loads(raw) if raw.strip() else {}
         except ValueError:
             payload = {}
-        if os.environ.get("POKECONTEXTHP_DEBUG"):
-            try:
-                CACHE_DIR.mkdir(parents=True, exist_ok=True)
-                (CACHE_DIR / "last-payload.json").write_text(raw)
-            except OSError:
-                pass
+        # Keep the latest payload (overwritten each run) so wiring problems
+        # are easy to see: ~/.cache/pokecontexthp/last-payload.json
+        try:
+            CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            (CACHE_DIR / "last-payload.json").write_text(raw)
+        except OSError:
+            pass
         pct = remaining_from(payload)
         window = window_size_from(payload)
         session = payload.get("session_id") or payload.get("sessionId")
@@ -1241,7 +1348,7 @@ def ensure_sprite(cfg, quiet=False):
 
 def cmd_set(argv):
     if len(argv) != 2:
-        print("usage: set pokemon NAME | set style party|battle|classic | set icon small|tiny|full|sprite | set size 3|4|6|8|0 | set shiny on|off | set animate on|off | set evolve on|off")
+        print("usage: set pokemon NAME | set style party|battle|classic | set icon small|tiny|full|sprite | set size 3|4|6|8|0 | set shiny on|off | set animate on|off | set evolve on|off | set space 0-100")
         return 2
     key, val = argv[0].lower(), argv[1]
     cfg = load_config()
@@ -1269,6 +1376,11 @@ def cmd_set(argv):
             print("style must be battle or classic")
             return 2
         cfg["style"] = val.lower()
+    elif key == "space":
+        if not val.isdigit() or not 0 <= int(val) <= 100:
+            print("space is a percentage of the terminal's height, 0 to 100 (0 = always one line)")
+            return 2
+        cfg["space"] = int(val)
     elif key in ("shiny", "animate", "evolve"):
         cfg[key] = val.lower() in ("1", "true", "yes", "on")
     else:
@@ -1291,7 +1403,7 @@ def cmd_preview(argv):
             print("(No sprite yet: %s. Showing text only.)\n" % err)
     for pct in (95, 65, 35, 15, 5):
         print(fg(GREY) + "── %d%% remaining " % pct + "─" * 30 + RESET)
-        print(status(pct, cfg, tick=1 if pct == 15 else 0, allow_fetch=False, window=200000))
+        print(status(pct, cfg, tick=1 if pct == 15 else 0, allow_fetch=False, window=200000, size=None))
         print()
     return 0
 
@@ -1591,7 +1703,7 @@ def cmd_pick(argv):
         if err:
             print("  (sprite download failed: %s)" % err)
         print()
-        print(status(72, cfg, tick=0, allow_fetch=False, window=200000))
+        print(status(72, cfg, tick=0, allow_fetch=False, window=200000, size=None))
     return 0
 
 

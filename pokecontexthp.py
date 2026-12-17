@@ -445,6 +445,8 @@ def bbox(w, h, frames):
 
 
 def resample(w, frame, box, tw, th):
+    """Scale pixel art down without blurring: each target pixel takes the
+    most common opaque colour in its block, never an average."""
     bx, by, bw, bh = box
     out = []
     for ty in range(th):
@@ -453,27 +455,39 @@ def resample(w, frame, box, tw, th):
         for tx in range(tw):
             sx0 = bx + tx * bw // tw
             sx1 = max(sx0 + 1, bx + (tx + 1) * bw // tw)
-            n = tot = r = g = b = 0
+            tot = 0
+            counts = {}
             for y in range(sy0, sy1):
                 row = y * w
                 for x in range(sx0, sx1):
                     tot += 1
                     p = frame[row + x]
                     if p is not None:
-                        n += 1
-                        r += p[0]
-                        g += p[1]
-                        b += p[2]
-            out.append((r // n, g // n, b // n) if n and n * 2 >= tot else None)
+                        k = tuple(int(c) for c in p)
+                        counts[k] = counts.get(k, 0) + 1
+            n = sum(counts.values())
+            if n and n * 2 >= tot:
+                out.append(max(counts.items(), key=lambda kv: kv[1])[0])
+            else:
+                out.append(None)
     return out
 
 
-def shrink(w, h, frames, rows):
-    """Crop to the sprite and scale to `rows` terminal lines (2 px per line)."""
+def shrink(w, h, frames, rows=None, max_px=None):
+    """Crop to the sprite and scale it down.
+
+    rows: fit exactly `rows` terminal lines (2 px per line).
+    max_px: shrink by the smallest whole-number factor that fits, which
+    keeps pixel art crisp.
+    """
     box = bbox(w, h, frames)
-    th = rows * 2
-    tw = max(1, round(box[2] * th / box[3]))
-    return tw, th, [resample(w, f, box, tw, th) for f in frames]
+    if max_px:
+        f = max(1, -(-box[3] // max_px))
+        tw, th = -(-box[2] // f), -(-box[3] // f)
+    else:
+        th = rows * 2
+        tw = max(1, round(box[2] * th / box[3]))
+    return tw, th, [resample(w, fr, box, tw, th) for fr in frames]
 
 
 def apply_effect(c, effect):
@@ -600,7 +614,7 @@ def download_sprite(pid, shiny=False, icon=False):
 def frames_for(pid, shiny, rows, icon=False):
     """Small pre-scaled frames for a sprite, cached per size."""
     tag = "-icon" if icon else "-shiny" if shiny else ""
-    key = CACHE_DIR / "frames" / ("%d%s-%d.json" % (pid, tag, rows))
+    key = CACHE_DIR / "frames" / ("v2-%d%s-%d.json" % (pid, tag, rows))
     try:
         d = json.loads(key.read_text())
         return d["w"], d["h"], [[tuple(p) if p else None for p in f] for f in d["frames"]]
@@ -610,7 +624,10 @@ def frames_for(pid, shiny, rows, icon=False):
     if src is None:
         return None
     w, h, frames = decode_image(src.read_bytes())
-    tw, th, small = shrink(w, h, frames, rows)
+    if icon:  # party icons: whole-number scale, up to 11 px tall
+        tw, th, small = shrink(w, h, frames, max_px=11)
+    else:
+        tw, th, small = shrink(w, h, frames, rows)
     key.parent.mkdir(parents=True, exist_ok=True)
     key.write_text(json.dumps({"w": tw, "h": th, "frames": small}))
     return tw, th, small
@@ -731,11 +748,11 @@ def party_card(name, pct, window=None, sprite=None, tick=0):
     tw = sprite[0] if sprite else 8
     tx = 2 + tw + 2                     # first text column
     C = max(41, tx + 2 + 24)            # card width in columns
-    R, PH = 5, 10                       # card height in lines / pixels
+    R, PH = 6, 12                       # card height in lines / pixels
 
     # Pixel layer: a rounded panel from pixel row 1 to 8 with a light edge.
     canvas = [[None] * C for _ in range(PH)]
-    top, bot = 1, PH - 2
+    top, bot = 2, PH - 1
     for y in range(top, bot + 1):
         for x in range(C):
             corner = (x in (0, C - 1)) and (y in (top, bot))
@@ -785,8 +802,8 @@ def party_card(name, pct, window=None, sprite=None, tick=0):
     for r in range(R):
         parts = []
         for x in range(C):
-            if 1 <= r <= 3 and tx <= x < tx + area and (r, x - tx) in text:
-                ch, f, b, bold = text[(r, x - tx)]
+            if 2 <= r <= 4 and tx <= x < tx + area and (r - 1, x - tx) in text:
+                ch, f, b, bold = text[(r - 1, x - tx)]
                 parts.append(RESET + (BOLD if bold else "") + fg(f) + bg(b) + ch)
                 continue
             t, b = canvas[2 * r][x], canvas[2 * r + 1][x]

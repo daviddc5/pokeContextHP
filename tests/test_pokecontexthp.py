@@ -135,7 +135,7 @@ class Rendering(unittest.TestCase):
             for window in (None, 200000):
                 out = p.status(pct, self.cfg(style="party"), tick=0, allow_fetch=False, window=window)
                 lines = out.splitlines()
-                self.assertEqual(len(lines), 6)
+                self.assertEqual(len(lines), 7)
                 self.assertEqual(len({p.visible_len(l) for l in lines}), 1, pct)
 
     def test_party_card_text(self):
@@ -148,7 +148,17 @@ class Rendering(unittest.TestCase):
     def test_party_prefers_icon(self):
         (self.cache / "sprites" / "25-icon.png").write_bytes((FIX / "blob_rgba.png").read_bytes())
         p.status(50, self.cfg(style="party"), tick=0, allow_fetch=False)
-        self.assertTrue((self.cache / "frames" / "25-icon-4.json").exists())
+        self.assertTrue((self.cache / "frames" / "v2-25-icon-4.json").exists())
+
+    def test_icon_scaling_stays_crisp(self):
+        data = (FIX / "icon_40x30.png").read_bytes()
+        w, h, frames = p.decode_png(data)
+        palette = {tuple(int(c) for c in px) for px in frames[0] if px}
+        tw, th, small = p.shrink(w, h, frames, max_px=11)
+        self.assertLessEqual(th, 11)
+        self.assertEqual(th, 10)  # 20 px tall icon halves exactly
+        used = {px for px in small[0] if px}
+        self.assertTrue(used <= palette, used - palette)
 
     def test_party_icon_bobs(self):
         a = p.status(65, self.cfg(style="party"), tick=0, allow_fetch=False)
@@ -159,7 +169,7 @@ class Rendering(unittest.TestCase):
 
     def test_party_without_sprite(self):
         out = p.status(40, self.cfg(style="party", pokemon="eevee"), tick=0, allow_fetch=False)
-        self.assertEqual(len(out.splitlines()), 6)
+        self.assertEqual(len(out.splitlines()), 7)
         self.assertIn("EEVEE", p.ANSI_RE.sub("", out))
 
     def test_sprite_lines_match_size(self):
@@ -228,7 +238,7 @@ class Rendering(unittest.TestCase):
 
     def test_frames_are_cached(self):
         p.frames_for(25, False, 4)
-        self.assertTrue((self.cache / "frames" / "25-4.json").exists())
+        self.assertTrue((self.cache / "frames" / "v2-25-4.json").exists())
 
     def test_cli_with_remaining_flag(self):
         buf = io.StringIO()

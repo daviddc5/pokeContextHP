@@ -136,6 +136,8 @@ class Rendering(unittest.TestCase):
         self.assertIn("PIKACHU", out)
         self.assertIn("65%", out)
         self.assertIn("Warming up", out)
+        out = p.ANSI_RE.sub("", p.status(65, self.cfg(size=4, style="classic"), tick=0, allow_fetch=False))
+        self.assertIn("Warming up", out)
 
     def test_width_fits_a_normal_terminal(self):
         out = p.status(5, self.cfg(size=6), tick=0, allow_fetch=False)
@@ -143,8 +145,34 @@ class Rendering(unittest.TestCase):
 
     def test_fainted_message(self):
         out = p.ANSI_RE.sub("", p.status(3, self.cfg(), tick=0, allow_fetch=False))
+        self.assertIn("Fainted! Start a new chat.", out)
+        out = p.ANSI_RE.sub("", p.status(3, self.cfg(style="classic"), tick=0, allow_fetch=False))
         self.assertIn("FNT", out)
         self.assertIn("Start a new conversation", out)
+
+    def test_battle_box_lines_line_up(self):
+        for pct in (100, 65, 35, 15, 3, 0):
+            for window in (None, 200000, 1000000):
+                for compact in (False, True):
+                    box = p.battle_block("pikachu", pct, window, compact)
+                    widths = {p.visible_len(l) for l in box}
+                    self.assertEqual(widths, {p.BOX_W + 2}, (pct, window, compact))
+
+    def test_battle_box_long_name(self):
+        box = p.battle_block("crabominable-extra-long", 50)
+        self.assertEqual({p.visible_len(l) for l in box}, {p.BOX_W + 2})
+
+    def test_battle_box_shows_tokens(self):
+        out = p.ANSI_RE.sub("", "\n".join(p.battle_block("pikachu", 65, 200000)))
+        self.assertIn("130k / 200k", out)
+        self.assertIn("Lv33", out)
+
+    def test_cli_uses_window_size(self):
+        buf = io.StringIO()
+        stdin = io.StringIO(json.dumps({"context_window": {"remaining_percentage": 50, "context_window_size": 200000}}))
+        with mock.patch.object(sys, "stdin", stdin), redirect_stdout(buf):
+            p.main([])
+        self.assertIn("100k / 200k", p.ANSI_RE.sub("", buf.getvalue()))
 
     def test_low_flashes_between_frames(self):
         a = p.status(15, self.cfg(), tick=0, allow_fetch=False)
@@ -155,10 +183,12 @@ class Rendering(unittest.TestCase):
         out = p.status(40, self.cfg(size=0), tick=0, allow_fetch=False)
         self.assertEqual(len(out.splitlines()), 1)
 
-    def test_unknown_pokemon_falls_back_to_one_line(self):
+    def test_missing_sprite_falls_back_to_text(self):
         out = p.status(40, self.cfg(pokemon="eevee"), tick=0, allow_fetch=False)
-        self.assertEqual(len(out.splitlines()), 1)
+        self.assertEqual(len(out.splitlines()), 4)
         self.assertIn("EEVEE", p.ANSI_RE.sub("", out))
+        out = p.status(40, self.cfg(pokemon="eevee", style="classic"), tick=0, allow_fetch=False)
+        self.assertEqual(len(out.splitlines()), 1)
 
     def test_frames_are_cached(self):
         p.frames_for(25, False, 4)

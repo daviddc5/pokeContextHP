@@ -5,10 +5,13 @@ Your context window as a Pokémon's HP, right in your terminal's status line.
 pokeContextHP is a status line for **Claude Code** and **GitHub Copilot CLI**. After each turn it reads how much of the context window is left and draws your chosen Pokémon as pixel art beside an HP bar. When HP runs low, it tells you to wrap up and start a fresh conversation.
 
 ```
- ▄▄██▄▄    PIKACHU  Lv.33
- ██████    HP ███████████████░░░░░  65%
- ▀▀██▀▀    Warming up
+ (sprite)  ╭─ PIKACHU ─────────────────── Lv33 ─╮
+ (sprite)  │  HP  ██████████████████░░░░░░░░░   │
+ (sprite)  │                       130k / 200k │
+ (sprite)  ╰─ Warming up. ─────────────────────╯
 ```
+
+The default look is modelled on the HP boxes from the DS-era handheld games: a framed panel with the name and level along the top, an amber HP tag, a two-tone bar, the context left in tokens where the games show HP numbers, and the nudge written like battle text.
 
 - One Python file, standard library only (Python 3.8+)
 - Real sprites from the [PokeAPI sprite set](https://github.com/PokeAPI/sprites), downloaded once and cached on your machine (never bundled)
@@ -19,11 +22,11 @@ pokeContextHP is a status line for **Claude Code** and **GitHub Copilot CLI**. A
 
 | Context left | State | Message |
 | --- | --- | --- |
-| 80–100% | Fresh | Fresh & ready |
-| 50–79% | Warm | Warming up |
-| 25–49% | Busy | Heavy lifting |
-| 10–24% | Low (sprite flashes red, `!!`) | Context getting tight! Wrap up and start a new chat soon |
-| under 10% | Fainted (sprite greys out, `FNT`) | Fainted! Start a new conversation |
+| 80–100% | Fresh | Ready for battle! |
+| 50–79% | Warm | Warming up. |
+| 25–49% | Busy | Working hard! |
+| 10–24% | Low (sprite flashes red) | HP is low! Wrap up soon. |
+| under 10% | Fainted (sprite and HP tag grey out) | Fainted! Start a new chat. |
 
 The HP bar follows the games: green above half, yellow below half, red under a fifth.
 
@@ -76,10 +79,11 @@ python3 ~/.claude/pokecontexthp.py set pokemon gengar
 | `set pokemon NAME` | Any Pokémon by name or Pokédex number |
 | `set size 3\|4\|6\|8` | Sprite height in terminal lines (default 4) |
 | `set size 0` | Text only, one line, no sprite |
+| `set style classic` | Plain layout without the battle box (`battle` is the default) |
 | `set shiny on` | Use the shiny sprite |
 | `set animate off` | Hold the first frame |
 
-Settings live in `~/.config/pokecontexthp/config.json`. Environment variables override them: `POKEMON`, `POKEMON_SIZE`, `POKEMON_SHINY`, and `POKEMON_SPRITE=off`.
+Settings live in `~/.config/pokecontexthp/config.json`. Environment variables override them: `POKEMON`, `POKEMON_SIZE`, `POKEMON_STYLE`, `POKEMON_SHINY`, and `POKEMON_SPRITE=off`.
 
 ## Using it elsewhere
 

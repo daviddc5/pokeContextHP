@@ -13,7 +13,7 @@ Usage:
   pokecontexthp.py                  status line mode (JSON on stdin)
   pokecontexthp.py --remaining 42   status line for a given percentage
   pokecontexthp.py pick             interactive picker (search, regions)
-  pokecontexthp.py set KEY VALUE    pokemon | size | shiny | animate
+  pokecontexthp.py set KEY VALUE    pokemon | size | style | shiny | animate
   pokecontexthp.py preview          show all five states
   pokecontexthp.py install          register in ~/.claude/settings.json
   pokecontexthp.py uninstall        remove it again
@@ -48,16 +48,17 @@ REGIONS = [
     ("Alola", 722, 809), ("Galar", 810, 905), ("Paldea", 906, 1025),
 ]
 
-DEFAULTS = {"pokemon": "pikachu", "size": 4, "shiny": False, "animate": True}
+DEFAULTS = {"pokemon": "pikachu", "size": 4, "shiny": False, "animate": True, "style": "battle"}
 SIZES = (3, 4, 6, 8)
+STYLES = ("battle", "classic")
 
-# (minimum remaining %, label, message)
+# (minimum remaining %, label, classic message, battle-box message)
 TIERS = [
-    (80, "fresh", "Fresh & ready"),
-    (50, "warm", "Warming up"),
-    (25, "busy", "Heavy lifting"),
-    (10, "low", "Context getting tight! Wrap up and start a new chat soon"),
-    (0, "fainted", "Fainted! Start a new conversation"),
+    (80, "fresh", "Fresh & ready", "Ready for battle!"),
+    (50, "warm", "Warming up", "Warming up."),
+    (25, "busy", "Heavy lifting", "Working hard!"),
+    (10, "low", "Context getting tight! Wrap up and start a new chat soon", "HP is low! Wrap up soon."),
+    (0, "fainted", "Fainted! Start a new conversation", "Fainted! Start a new chat."),
 ]
 
 RESET = "\x1b[0m"
@@ -96,6 +97,10 @@ def load_config():
         cfg["shiny"] = env["POKEMON_SHINY"].lower() in ("1", "true", "yes", "on")
     if env.get("POKEMON_SPRITE", "").lower() in ("0", "off", "false", "no"):
         cfg["size"] = 0
+    if env.get("POKEMON_STYLE", "").lower() in STYLES:
+        cfg["style"] = env["POKEMON_STYLE"].lower()
+    if cfg.get("style") not in STYLES:
+        cfg["style"] = DEFAULTS["style"]
     cfg["pokemon"] = slug(str(cfg["pokemon"]))
     try:
         cfg["size"] = int(cfg["size"])
@@ -150,6 +155,14 @@ def remaining_from(payload):
     # it inside context_window (handled above). Early in a session both
     # values can be null: show full HP.
     return 100.0
+
+
+def window_size_from(payload):
+    """Context window size in tokens, if the payload says."""
+    if not isinstance(payload, dict):
+        return None
+    v = _find(payload.get("context_window") or {}, "context_window_size")
+    return int(v) if v and v > 0 else None
 
 
 def clamp(v):
@@ -635,8 +648,74 @@ def next_frame():
 # Status line
 # --------------------------------------------------------------------------
 
+FRAME = (150, 156, 168)
+AMBER, AMBER_INK = (240, 164, 48), (40, 24, 0)
+TRACK, TRACK_TOP = (38, 40, 46), (54, 57, 64)
+BOX_W = 34  # inner width of the battle box
+
+
+def fmt_tokens(n):
+    return "%dk" % round(n / 1000) if n >= 1000 else "%d" % n
+
+
+def lighter(c, amount=0.45):
+    return tuple(v + (255 - v) * amount for v in c)
+
+
+def hp_bar(pct, cells, fainted=False):
+    """Two-tone bar: a light stripe on top, like the handheld games."""
+    col = hp_colour(pct)
+    fill = int(round(pct / 100 * cells))
+    if pct > 0 and fill == 0:
+        fill = 1
+    if fainted:
+        fill = min(fill, 1)
+    on = fg(lighter(col)) + bg(col) + "▀" * fill
+    off = fg(TRACK_TOP) + bg(TRACK) + "▀" * (cells - fill)
+    return on + off + RESET
+
+
+def battle_block(name, pct, window=None, compact=False):
+    """A framed HP box modelled on the DS-era battle screens."""
+    _, label, _, msg = tier_for(pct)
+    fainted = label == "fainted"
+    p = int(round(pct))
+    W = BOX_W
+    fr = fg(FRAME)
+    nm = display_name(name).upper()[:16]
+    lv = "Lv%d" % max(1, (p + 1) // 2)
+    dashes = W + 2 - (3 + len(nm) + 1 + 1 + len(lv) + 3)
+    top = (fr + "╭─ " + RESET + fg(GREY if fainted else WHITE) + BOLD + nm + RESET +
+           fr + " " + "─" * max(1, dashes) + " " + RESET + fg(SOFT) + lv + RESET + fr + " ─╮" + RESET)
+    pill = (bg(GREY) + fg(TRACK) if fainted else bg(AMBER) + fg(AMBER_INK)) + BOLD + " HP " + RESET
+    pct_txt = "%3d%%" % p
+    cells = W - 7 - (5 if compact else 0)
+    hp = fr + "│" + RESET + " " + pill + " " + hp_bar(pct, cells, fainted)
+    if compact:
+        hp += " " + fg(hp_colour(pct)) + pct_txt + RESET
+    hp += " " + fr + "│" + RESET
+    if window:
+        nums = "%s / %s" % (fmt_tokens(window * pct / 100), fmt_tokens(window))
+    else:
+        nums = pct_txt.strip()
+    mid = fr + "│" + RESET + " " * (W - 1 - len(nums)) + fg(WHITE) + BOLD + nums + RESET + " " + fr + "│" + RESET
+    msg_col = (fg(RED) + BOLD) if fainted else fg(PINK) if label == "low" else fg(SOFT)
+    tail = max(1, W - 3 - len(msg))
+    bottom = fr + "╰─ " + RESET + msg_col + msg + RESET + fr + " " + "─" * tail + "╯" + RESET
+    return [top, hp, bottom] if compact else [top, hp, mid, bottom]
+
+
+def battle_line(name, pct):
+    _, label, _, msg = tier_for(pct)
+    nm = display_name(name).upper()
+    return (fg(GREY if label == "fainted" else WHITE) + BOLD + nm + RESET + " " +
+            bg(AMBER) + fg(AMBER_INK) + BOLD + " HP " + RESET + " " + hp_bar(pct, 20, label == "fainted") +
+            " " + fg(hp_colour(pct)) + "%d%%" % round(pct) + RESET + "  " +
+            (fg(PINK) if pct < 25 else fg(SOFT)) + msg + RESET)
+
+
 def text_block(name, pct, tick=0):
-    _, label, msg = tier_for(pct)
+    _, label, msg, _ = tier_for(pct)
     p = int(round(pct))
     col = hp_colour(pct)
     cells = 20
@@ -662,12 +741,13 @@ def one_line(name, pct):
     return a + "  " + b + "  " + c
 
 
-def status(pct, cfg, tick=None, allow_fetch=True):
+def status(pct, cfg, tick=None, allow_fetch=True, window=None):
     """Return the status line text for a remaining percentage."""
     name = cfg["pokemon"]
     rows = cfg["size"]
+    battle = cfg.get("style", "battle") == "battle"
     if rows <= 0:
-        return one_line(name, pct)
+        return battle_line(name, pct) if battle else one_line(name, pct)
     rows = max(3, min(12, rows))
     try:
         pid = resolve_id(name, allow_network=False)
@@ -682,6 +762,8 @@ def status(pct, cfg, tick=None, allow_fetch=True):
     if sprite is None:
         if allow_fetch:
             spawn_fetch(name, cfg["shiny"])
+        if battle:
+            return "\n".join(battle_block(name, pct, window, compact=rows < 4))
         return one_line(name, pct)
     tw, th, frames = sprite
     if tick is None:
@@ -690,7 +772,10 @@ def status(pct, cfg, tick=None, allow_fetch=True):
     label = tier_for(pct)[1]
     effect = "fainted" if label == "fainted" else "flash" if label == "low" and tick % 2 else None
     art = halfblocks(tw, th, frame, effect)
-    text = text_block(name, pct, tick)
+    if battle:
+        text = battle_block(name, pct, window, compact=rows < 4)
+    else:
+        text = text_block(name, pct, tick)
     start = max(0, (len(art) - len(text)) // 2)
     lines = []
     for i, a in enumerate(art):
@@ -702,6 +787,7 @@ def status(pct, cfg, tick=None, allow_fetch=True):
 def run_status(argv):
     cfg = load_config()
     pct = None
+    window = None
     if "--remaining" in argv:
         i = argv.index("--remaining")
         try:
@@ -722,7 +808,8 @@ def run_status(argv):
             except OSError:
                 pass
         pct = remaining_from(payload)
-    sys.stdout.write(status(pct, cfg) + "\n")
+        window = window_size_from(payload)
+    sys.stdout.write(status(pct, cfg, window=window) + "\n")
     return 0
 
 
@@ -767,7 +854,7 @@ def ensure_sprite(cfg, quiet=False):
 
 def cmd_set(argv):
     if len(argv) != 2:
-        print("usage: set pokemon NAME | set size 3|4|6|8|0 | set shiny on|off | set animate on|off")
+        print("usage: set pokemon NAME | set size 3|4|6|8|0 | set style battle|classic | set shiny on|off | set animate on|off")
         return 2
     key, val = argv[0].lower(), argv[1]
     cfg = load_config()
@@ -785,6 +872,11 @@ def cmd_set(argv):
             print("size must be one of 0 (text only), 3, 4, 6 or 8")
             return 2
         cfg["size"] = int(val)
+    elif key == "style":
+        if val.lower() not in STYLES:
+            print("style must be battle or classic")
+            return 2
+        cfg["style"] = val.lower()
     elif key in ("shiny", "animate"):
         cfg[key] = val.lower() in ("1", "true", "yes", "on")
     else:
@@ -807,7 +899,7 @@ def cmd_preview(argv):
             print("(No sprite yet: %s. Showing text only.)\n" % err)
     for pct in (95, 65, 35, 15, 5):
         print(fg(GREY) + "── %d%% remaining " % pct + "─" * 30 + RESET)
-        print(status(pct, cfg, tick=1 if pct == 15 else 0, allow_fetch=False))
+        print(status(pct, cfg, tick=1 if pct == 15 else 0, allow_fetch=False, window=200000))
         print()
     return 0
 
@@ -1105,7 +1197,7 @@ def cmd_pick(argv):
         if err:
             print("  (sprite download failed: %s)" % err)
         print()
-        print(status(72, cfg, tick=0, allow_fetch=False))
+        print(status(72, cfg, tick=0, allow_fetch=False, window=200000))
     return 0
 
 

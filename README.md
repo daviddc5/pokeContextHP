@@ -5,16 +5,20 @@ Your context window as a Pokémon's HP, right in your terminal's status line.
 pokeContextHP is a status line for **Claude Code** and **GitHub Copilot CLI**. After each turn it reads how much of the context window is left and draws your chosen Pokémon as pixel art beside an HP bar. When HP runs low, it tells you to wrap up and start a fresh conversation.
 
 ```
- (sprite)  ╭─ PIKACHU ─────────────────── Lv33 ─╮
- (sprite)  │  HP  ██████████████████░░░░░░░░░   │
- (sprite)  │                       130k / 200k │
- (sprite)  ╰─ Warming up. ─────────────────────╯
+ ▄▄▄▄▀▀▀▀▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
+ (icon)       PIKACHU
+ (icon)       HP ███████████████░░░░░░░░
+ (icon)       Lv33            130k/ 200k
+ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+▐ Warming up.                           ▌
 ```
 
-The default look is modelled on the HP boxes from the DS-era handheld games: a framed panel with the name and level along the top, an amber HP tag, a two-tone bar, the context left in tokens where the games show HP numbers, and the nudge written like battle text.
+The default look is one slot from the party screen of the DS-era handheld games: a blue panel with PokeAPI's party icon of your Pokémon poking out of the top and bobbing on each refresh, the name, an HP tag and two-tone bar, the level, and the context left in tokens where the games show HP numbers. Underneath, a dialog box carries the nudge. The panel's edge turns orange when HP is low and the whole card turns red when your Pokémon faints.
+
+Two other styles are available: `battle` (a framed HP box with a larger sprite beside it) and `classic` (plain text beside the sprite).
 
 - One Python file, standard library only (Python 3.8+)
-- Real sprites from the [PokeAPI sprite set](https://github.com/PokeAPI/sprites), downloaded once and cached on your machine (never bundled)
+- Real sprites and party icons from the [PokeAPI sprite set](https://github.com/PokeAPI/sprites), downloaded once and cached on your machine (never bundled)
 - Animated Gen V sprites for #1–649, static sprites for everything after
 - A terminal picker with search and Pokédex tabs by region
 
@@ -25,8 +29,8 @@ The default look is modelled on the HP boxes from the DS-era handheld games: a f
 | 80–100% | Fresh | Ready for battle! |
 | 50–79% | Warm | Warming up. |
 | 25–49% | Busy | Working hard! |
-| 10–24% | Low (sprite flashes red) | HP is low! Wrap up soon. |
-| under 10% | Fainted (sprite and HP tag grey out) | Fainted! Start a new chat. |
+| 10–24% | Low (edge turns orange, sprite flashes red) | HP is low! Wrap up soon. |
+| under 10% | Fainted (card turns red, sprite greys out) | Fainted! Start a new chat. |
 
 The HP bar follows the games: green above half, yellow below half, red under a fifth.
 
@@ -77,9 +81,9 @@ python3 ~/.claude/pokecontexthp.py set pokemon gengar
 | Command | What it does |
 | --- | --- |
 | `set pokemon NAME` | Any Pokémon by name or Pokédex number |
-| `set size 3\|4\|6\|8` | Sprite height in terminal lines (default 4) |
+| `set style party\|battle\|classic` | Party card (default), battle HP box, or plain text |
+| `set size 3\|4\|6\|8` | Sprite height in lines for the battle and classic styles (default 4) |
 | `set size 0` | Text only, one line, no sprite |
-| `set style classic` | Plain layout without the battle box (`battle` is the default) |
 | `set shiny on` | Use the shiny sprite |
 | `set animate off` | Hold the first frame |
 

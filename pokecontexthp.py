@@ -41,6 +41,7 @@ CFG_FILE = CFG_DIR / "config.json"
 SPRITES = "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon"
 SPECIES_URL = "https://pokeapi.co/api/v2/pokemon-species?limit=2000"
 ANIMATED_MAX_ID = 649  # Gen V animated sprites cover Kanto to Unova
+ICON_URL = SPRITES + "/versions/generation-vii/icons/%d.png"  # party-menu icons, 40x30
 
 REGIONS = [
     ("Kanto", 1, 151), ("Johto", 152, 251), ("Hoenn", 252, 386),
@@ -48,9 +49,9 @@ REGIONS = [
     ("Alola", 722, 809), ("Galar", 810, 905), ("Paldea", 906, 1025),
 ]
 
-DEFAULTS = {"pokemon": "pikachu", "size": 4, "shiny": False, "animate": True, "style": "battle"}
+DEFAULTS = {"pokemon": "pikachu", "size": 4, "shiny": False, "animate": True, "style": "party"}
 SIZES = (3, 4, 6, 8)
-STYLES = ("battle", "classic")
+STYLES = ("party", "battle", "classic")
 
 # (minimum remaining %, label, classic message, battle-box message)
 TIERS = [
@@ -558,9 +559,9 @@ def display_name(name):
     return " ".join(p.capitalize() for p in str(name).split("-"))
 
 
-def sprite_path(pid, shiny):
+def sprite_path(pid, shiny, icon=False):
     d = CACHE_DIR / "sprites"
-    tag = "-shiny" if shiny else ""
+    tag = "-icon" if icon else "-shiny" if shiny else ""
     for ext in ("gif", "png"):
         p = d / ("%d%s.%s" % (pid, tag, ext))
         if p.exists():
@@ -568,9 +569,15 @@ def sprite_path(pid, shiny):
     return None
 
 
-def download_sprite(pid, shiny=False):
+def download_sprite(pid, shiny=False, icon=False):
     d = CACHE_DIR / "sprites"
     d.mkdir(parents=True, exist_ok=True)
+    if icon:
+        data = http_get(ICON_URL % pid)
+        decode_image(data)
+        p = d / ("%d-icon.png" % pid)
+        p.write_bytes(data)
+        return p
     tag = "/shiny" if shiny else ""
     urls = []
     if pid <= ANIMATED_MAX_ID:
@@ -590,15 +597,16 @@ def download_sprite(pid, shiny=False):
     raise RuntimeError("Couldn't download a sprite for #%d (%s)" % (pid, last))
 
 
-def frames_for(pid, shiny, rows):
+def frames_for(pid, shiny, rows, icon=False):
     """Small pre-scaled frames for a sprite, cached per size."""
-    key = CACHE_DIR / "frames" / ("%d%s-%d.json" % (pid, "-shiny" if shiny else "", rows))
+    tag = "-icon" if icon else "-shiny" if shiny else ""
+    key = CACHE_DIR / "frames" / ("%d%s-%d.json" % (pid, tag, rows))
     try:
         d = json.loads(key.read_text())
         return d["w"], d["h"], [[tuple(p) if p else None for p in f] for f in d["frames"]]
     except (OSError, ValueError, KeyError):
         pass
-    src = sprite_path(pid, shiny)
+    src = sprite_path(pid, shiny, icon)
     if src is None:
         return None
     w, h, frames = decode_image(src.read_bytes())
@@ -608,7 +616,7 @@ def frames_for(pid, shiny, rows):
     return tw, th, small
 
 
-def spawn_fetch(name, shiny):
+def spawn_fetch(name, shiny, icon=False):
     """Download in the background so the status line never blocks."""
     lock = CACHE_DIR / "fetch.lock"
     try:
@@ -619,6 +627,8 @@ def spawn_fetch(name, shiny):
         args = [sys.executable, os.path.abspath(__file__), "fetch", name]
         if shiny:
             args.append("--shiny")
+        if icon:
+            args.append("--icon")
         kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
         if os.name == "nt":
             kw["creationflags"] = 0x00000008  # DETACHED_PROCESS
@@ -705,6 +715,98 @@ def battle_block(name, pct, window=None, compact=False):
     return [top, hp, bottom] if compact else [top, hp, mid, bottom]
 
 
+PANEL, PANEL_EDGE = (44, 86, 120), (125, 205, 230)
+FAINT_PANEL, FAINT_EDGE = (122, 46, 56), (232, 124, 124)
+LOW_EDGE = (245, 152, 52)
+DIALOG, DIALOG_INK = (244, 244, 238), (52, 52, 52)
+LV_INK = (205, 226, 238)
+
+
+def party_card(name, pct, window=None, sprite=None, tick=0):
+    """One slot from the DS-era party screen, plus a dialog line underneath."""
+    _, label, _, msg = tier_for(pct)
+    fainted, low = label == "fainted", label == "low"
+    panel = FAINT_PANEL if fainted else PANEL
+    edge = FAINT_EDGE if fainted else LOW_EDGE if low else PANEL_EDGE
+    tw = sprite[0] if sprite else 8
+    tx = 2 + tw + 2                     # first text column
+    C = max(41, tx + 2 + 24)            # card width in columns
+    R, PH = 5, 10                       # card height in lines / pixels
+
+    # Pixel layer: a rounded panel from pixel row 1 to 8 with a light edge.
+    canvas = [[None] * C for _ in range(PH)]
+    top, bot = 1, PH - 2
+    for y in range(top, bot + 1):
+        for x in range(C):
+            corner = (x in (0, C - 1)) and (y in (top, bot))
+            if corner:
+                continue
+            is_edge = y in (top, bot) or x in (0, C - 1)
+            canvas[y][x] = edge if is_edge else panel
+    if sprite:
+        sw, sh, px = sprite
+        effect = "fainted" if fainted else "flash" if low and tick % 2 else None
+        y0 = tick % 2  # the icon pokes out of the top edge and bobs, like the games
+        for y in range(sh):
+            for x in range(sw):
+                c = apply_effect(px[y * sw + x], effect)
+                if c is not None and 0 <= y0 + y < PH:
+                    canvas[y0 + y][2 + x] = c
+
+    # Text layer on rows 1 to 3: (char, fg, bg, bold) per cell.
+    area = C - 2 - tx                   # leave a column before the right edge
+    p = int(round(pct))
+    nm = display_name(name).upper()[:area]
+    text = {}
+
+    def put(row, col, s, colour, back=None, bold=False):
+        for i, ch in enumerate(s):
+            if col + i < area:
+                text[(row, col + i)] = (ch, colour, back or panel, bold)
+
+    put(1, 0, nm.ljust(area), GREY if fainted else WHITE, bold=True)
+    put(2, 0, "HP", GREY if fainted else AMBER, TRACK, True)
+    cells = area - 3
+    col = hp_colour(pct)
+    fill = int(round(pct / 100 * cells))
+    if pct > 0 and fill == 0:
+        fill = 1
+    put(2, 2, " ", WHITE, TRACK)
+    for i in range(cells):
+        on = i < fill
+        text[(2, 3 + i)] = ("▀", lighter(col) if on else TRACK_TOP, col if on else TRACK, False)
+    nums = ("%s/ %s" % (fmt_tokens(window * pct / 100), fmt_tokens(window))) if window else "%d/ 100" % p
+    lv = "Lv%d" % max(1, (p + 1) // 2)
+    put(3, 0, lv, LV_INK, bold=True)
+    put(3, 0 + len(lv), " " * max(0, area - len(lv) - len(nums)), WHITE)
+    put(3, area - len(nums), nums, WHITE, bold=True)
+
+    lines = []
+    for r in range(R):
+        parts = []
+        for x in range(C):
+            if 1 <= r <= 3 and tx <= x < tx + area and (r, x - tx) in text:
+                ch, f, b, bold = text[(r, x - tx)]
+                parts.append(RESET + (BOLD if bold else "") + fg(f) + bg(b) + ch)
+                continue
+            t, b = canvas[2 * r][x], canvas[2 * r + 1][x]
+            if t and b:
+                parts.append(RESET + fg(t) + bg(b) + "▀")
+            elif t:
+                parts.append(RESET + fg(t) + "▀")
+            elif b:
+                parts.append(RESET + fg(b) + "▄")
+            else:
+                parts.append(RESET + " ")
+        lines.append("".join(parts) + RESET)
+
+    ink = (196, 44, 44) if (fainted or low) else DIALOG_INK
+    body = " " + msg
+    body = body[:C - 2].ljust(C - 2)
+    lines.append(fg(DIALOG) + "▐" + RESET + bg(DIALOG) + fg(ink) + BOLD + body + RESET + fg(DIALOG) + "▌" + RESET)
+    return lines
+
+
 def battle_line(name, pct):
     _, label, _, msg = tier_for(pct)
     nm = display_name(name).upper()
@@ -741,13 +843,46 @@ def one_line(name, pct):
     return a + "  " + b + "  " + c
 
 
+def party_status(pct, cfg, tick=None, allow_fetch=True, window=None):
+    """The party-screen card, using PokeAPI's party icon when there is one."""
+    name = cfg["pokemon"]
+    animate = cfg.get("animate", True)
+    try:
+        pid = resolve_id(name, allow_network=False)
+    except LookupError:
+        pid = None
+    sprite = None
+    if pid is not None:
+        for icon in (True, False):
+            try:
+                sprite = frames_for(pid, False if icon else cfg["shiny"], 4, icon)
+            except (OSError, ValueError):
+                sprite = None
+            if sprite:
+                break
+    if allow_fetch:
+        no_icon = pid is not None and (CACHE_DIR / "sprites" / ("%d-icon.none" % pid)).exists()
+        if sprite is None or (pid is not None and not no_icon and sprite_path(pid, False, True) is None):
+            spawn_fetch(name, cfg["shiny"], icon=True)
+    if tick is None:
+        tick = next_frame()
+    px = None
+    if sprite:
+        tw, th, frames = sprite
+        px = (tw, th, frames[tick % len(frames)] if animate else frames[0])
+    return "\n".join(party_card(name, pct, window, px, tick if animate else 0))
+
+
 def status(pct, cfg, tick=None, allow_fetch=True, window=None):
     """Return the status line text for a remaining percentage."""
     name = cfg["pokemon"]
     rows = cfg["size"]
-    battle = cfg.get("style", "battle") == "battle"
+    style = cfg.get("style", "party")
+    battle = style == "battle"
     if rows <= 0:
-        return battle_line(name, pct) if battle else one_line(name, pct)
+        return one_line(name, pct) if style == "classic" else battle_line(name, pct)
+    if style == "party":
+        return party_status(pct, cfg, tick, allow_fetch, window)
     rows = max(3, min(12, rows))
     try:
         pid = resolve_id(name, allow_network=False)
@@ -826,6 +961,11 @@ def cmd_fetch(argv):
         shiny = "--shiny" in argv
         name = [a for a in argv if not a.startswith("--")][0]
         pid = resolve_id(name)
+        if "--icon" in argv and sprite_path(pid, False, True) is None:
+            try:
+                download_sprite(pid, icon=True)
+            except Exception:  # noqa: BLE001 - fall back to the full sprite
+                (CACHE_DIR / "sprites" / ("%d-icon.none" % pid)).write_text("")
         if sprite_path(pid, shiny) is None:
             download_sprite(pid, shiny)
         return 0
@@ -847,6 +987,11 @@ def ensure_sprite(cfg, quiet=False):
             if not quiet:
                 print("Downloading %s's sprite from PokeAPI…" % display_name(cfg["pokemon"]))
             download_sprite(pid, cfg["shiny"])
+        if cfg.get("style") == "party" and sprite_path(pid, False, True) is None:
+            try:
+                download_sprite(pid, icon=True)
+            except Exception:  # noqa: BLE001 - the full sprite is used instead
+                pass
         return None
     except Exception as e:  # noqa: BLE001
         return str(e)

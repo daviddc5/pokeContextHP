@@ -114,17 +114,53 @@ class Rendering(unittest.TestCase):
         sprites.mkdir()
         (sprites / "25.gif").write_bytes((FIX / "bounce.gif").read_bytes())
         (self.cache / "species.json").write_text(json.dumps([[25, "pikachu"], [133, "eevee"]]))
-        self.patch = mock.patch.object(p, "CACHE_DIR", self.cache)
-        self.patch.start()
+        self.patches = [mock.patch.object(p, "CACHE_DIR", self.cache),
+                        mock.patch.object(p, "spawn_fetch", lambda *a, **k: None),
+                        mock.patch.object(p, "CFG_FILE", self.cache / "config.json")]
+        for pt in self.patches:
+            pt.start()
 
     def tearDown(self):
-        self.patch.stop()
+        for pt in self.patches:
+            pt.stop()
         self.tmp.cleanup()
 
     def cfg(self, **kw):
-        c = dict(p.DEFAULTS)
+        c = dict(p.DEFAULTS, style="battle")
         c.update(kw)
         return c
+
+    def test_party_card_shape(self):
+        for pct in (100, 65, 35, 15, 3):
+            for window in (None, 200000):
+                out = p.status(pct, self.cfg(style="party"), tick=0, allow_fetch=False, window=window)
+                lines = out.splitlines()
+                self.assertEqual(len(lines), 6)
+                self.assertEqual(len({p.visible_len(l) for l in lines}), 1, pct)
+
+    def test_party_card_text(self):
+        out = p.ANSI_RE.sub("", p.status(65, self.cfg(style="party"), tick=0, allow_fetch=False, window=200000))
+        self.assertIn("PIKACHU", out)
+        self.assertIn("Lv33", out)
+        self.assertIn("130k/ 200k", out)
+        self.assertIn("Warming up.", out)
+
+    def test_party_prefers_icon(self):
+        (self.cache / "sprites" / "25-icon.png").write_bytes((FIX / "blob_rgba.png").read_bytes())
+        p.status(50, self.cfg(style="party"), tick=0, allow_fetch=False)
+        self.assertTrue((self.cache / "frames" / "25-icon-4.json").exists())
+
+    def test_party_icon_bobs(self):
+        a = p.status(65, self.cfg(style="party"), tick=0, allow_fetch=False)
+        b = p.status(65, self.cfg(style="party"), tick=1, allow_fetch=False)
+        self.assertNotEqual(a, b)
+        c = p.status(65, self.cfg(style="party", animate=False), tick=1, allow_fetch=False)
+        self.assertEqual(a, c)
+
+    def test_party_without_sprite(self):
+        out = p.status(40, self.cfg(style="party", pokemon="eevee"), tick=0, allow_fetch=False)
+        self.assertEqual(len(out.splitlines()), 6)
+        self.assertIn("EEVEE", p.ANSI_RE.sub("", out))
 
     def test_sprite_lines_match_size(self):
         for rows in (3, 4, 6, 8):
@@ -172,7 +208,7 @@ class Rendering(unittest.TestCase):
         stdin = io.StringIO(json.dumps({"context_window": {"remaining_percentage": 50, "context_window_size": 200000}}))
         with mock.patch.object(sys, "stdin", stdin), redirect_stdout(buf):
             p.main([])
-        self.assertIn("100k / 200k", p.ANSI_RE.sub("", buf.getvalue()))
+        self.assertIn("100k/ 200k", p.ANSI_RE.sub("", buf.getvalue()))
 
     def test_low_flashes_between_frames(self):
         a = p.status(15, self.cfg(), tick=0, allow_fetch=False)
@@ -198,20 +234,20 @@ class Rendering(unittest.TestCase):
         buf = io.StringIO()
         with mock.patch.dict(os.environ, {"POKEMON": "pikachu"}), redirect_stdout(buf):
             p.main(["--remaining", "12"])
-        self.assertIn("12%", p.ANSI_RE.sub("", buf.getvalue()))
+        self.assertIn("12/ 100", p.ANSI_RE.sub("", buf.getvalue()))
 
     def test_cli_reads_stdin(self):
         buf = io.StringIO()
         stdin = io.StringIO(json.dumps({"context_window": {"used_percentage": 70}}))
         with mock.patch.object(sys, "stdin", stdin), redirect_stdout(buf):
             p.main([])
-        self.assertIn("30%", p.ANSI_RE.sub("", buf.getvalue()))
+        self.assertIn("30/ 100", p.ANSI_RE.sub("", buf.getvalue()))
 
     def test_bad_json_never_crashes(self):
         buf = io.StringIO()
         with mock.patch.object(sys, "stdin", io.StringIO("{oops")), redirect_stdout(buf):
             self.assertEqual(p.main([]), 0)
-        self.assertIn("100%", p.ANSI_RE.sub("", buf.getvalue()))
+        self.assertIn("100/ 100", p.ANSI_RE.sub("", buf.getvalue()))
 
 
 class Settings(unittest.TestCase):

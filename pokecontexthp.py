@@ -49,7 +49,9 @@ REGIONS = [
     ("Alola", 722, 809), ("Galar", 810, 905), ("Paldea", 906, 1025),
 ]
 
-DEFAULTS = {"pokemon": "pikachu", "size": 4, "shiny": False, "animate": True, "style": "party"}
+DEFAULTS = {"pokemon": "pikachu", "size": 4, "shiny": False, "animate": True, "style": "party",
+            "icon": "full"}
+ICON_SIZES = ("full", "small")
 SIZES = (3, 4, 6, 8)
 STYLES = ("party", "battle", "classic")
 
@@ -102,6 +104,10 @@ def load_config():
         cfg["style"] = env["POKEMON_STYLE"].lower()
     if cfg.get("style") not in STYLES:
         cfg["style"] = DEFAULTS["style"]
+    if env.get("POKEMON_ICON", "").lower() in ICON_SIZES:
+        cfg["icon"] = env["POKEMON_ICON"].lower()
+    if cfg.get("icon") not in ICON_SIZES:
+        cfg["icon"] = DEFAULTS["icon"]
     cfg["pokemon"] = slug(str(cfg["pokemon"]))
     try:
         cfg["size"] = int(cfg["size"])
@@ -444,7 +450,7 @@ def bbox(w, h, frames):
     return x0, y0, x1 - x0 + 1, y1 - y0 + 1
 
 
-def resample(w, frame, box, tw, th):
+def resample(w, frame, box, tw, th, keep_dark=False):
     """Scale pixel art down without blurring: each target pixel takes the
     most common opaque colour in its block, never an average."""
     bx, by, bw, bh = box
@@ -466,6 +472,12 @@ def resample(w, frame, box, tw, th):
                         k = tuple(int(c) for c in p)
                         counts[k] = counts.get(k, 0) + 1
             n = sum(counts.values())
+            if n and keep_dark:
+                # Pixel-art outlines are one pixel wide: keep them when halving.
+                dark = [k for k in counts if k[0] * 0.3 + k[1] * 0.59 + k[2] * 0.11 < 70]
+                if dark:
+                    out.append(max(dark, key=lambda k: counts[k]))
+                    continue
             if n and n * 2 >= tot:
                 out.append(max(counts.items(), key=lambda kv: kv[1])[0])
             else:
@@ -473,7 +485,7 @@ def resample(w, frame, box, tw, th):
     return out
 
 
-def shrink(w, h, frames, rows=None, max_px=None):
+def shrink(w, h, frames, rows=None, max_px=None, factor=None):
     """Crop to the sprite and scale it down.
 
     rows: fit exactly `rows` terminal lines (2 px per line).
@@ -481,6 +493,9 @@ def shrink(w, h, frames, rows=None, max_px=None):
     keeps pixel art crisp.
     """
     box = bbox(w, h, frames)
+    if factor:
+        tw, th = -(-box[2] // factor), -(-box[3] // factor)
+        return tw, th, [resample(w, fr, box, tw, th, keep_dark=factor > 1) for fr in frames]
     if max_px:
         f = max(1, -(-box[3] // max_px))
         tw, th = -(-box[2] // f), -(-box[3] // f)
@@ -624,8 +639,8 @@ def frames_for(pid, shiny, rows, icon=False):
     if src is None:
         return None
     w, h, frames = decode_image(src.read_bytes())
-    if icon:  # party icons: whole-number scale, up to 11 px tall
-        tw, th, small = shrink(w, h, frames, max_px=11)
+    if icon:  # party icons: native size (rows=1) or halved (rows=2)
+        tw, th, small = shrink(w, h, frames, factor=max(1, rows))
     else:
         tw, th, small = shrink(w, h, frames, rows)
     key.parent.mkdir(parents=True, exist_ok=True)
@@ -657,18 +672,9 @@ def spawn_fetch(name, shiny, icon=False):
 
 
 def next_frame():
-    """Advance one frame per status line refresh."""
-    p = CACHE_DIR / "frame"
-    try:
-        n = int(p.read_text()) + 1
-    except (OSError, ValueError):
-        n = 0
-    try:
-        CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        p.write_text(str(n % 100000))
-    except OSError:
-        pass
-    return n
+    """The current animation frame: one step per second, so a status line
+    re-run every second (refreshInterval: 1) animates steadily."""
+    return int(time.time())
 
 
 # --------------------------------------------------------------------------
@@ -740,40 +746,41 @@ LV_INK = (205, 226, 238)
 
 
 def party_card(name, pct, window=None, sprite=None, tick=0):
-    """One slot from the DS-era party screen, plus a dialog line underneath."""
+    """One slot from the DS-era party screen, with the nudge underneath.
+
+    The panel is always 5 lines; a tall icon stands on its lower half and
+    sticks up above it, like the icons on the handheld party screen.
+    """
     _, label, _, msg = tier_for(pct)
     fainted, low = label == "fainted", label == "low"
     panel = FAINT_PANEL if fainted else PANEL
     edge = FAINT_EDGE if fainted else LOW_EDGE if low else PANEL_EDGE
-    tw = sprite[0] if sprite else 8
-    tx = 2 + tw + 2                     # first text column
+    sw, sh, spx = sprite if sprite else (8, 0, [])
+    tx = 2 + sw + 2                     # first text column
     C = max(41, tx + 2 + 24)            # card width in columns
-    R, PH = 6, 12                       # card height in lines / pixels
+    PH = max(12, sh + 4)                # canvas height in pixels
+    PH += PH % 2
+    R = PH // 2                         # canvas height in lines
+    top, bot = PH - 10, PH - 1          # panel spans the last 10 pixels
+    text_line = top // 2 + 1            # first of the three text lines
 
-    # Pixel layer: a rounded panel from pixel row 1 to 8 with a light edge.
     canvas = [[None] * C for _ in range(PH)]
-    top, bot = 2, PH - 1
     for y in range(top, bot + 1):
         for x in range(C):
-            corner = (x in (0, C - 1)) and (y in (top, bot))
-            if corner:
-                continue
-            is_edge = y in (top, bot) or x in (0, C - 1)
-            canvas[y][x] = edge if is_edge else panel
-    if sprite:
-        sw, sh, px = sprite
+            if x in (0, C - 1) and y in (top, bot):
+                continue                # rounded corners
+            canvas[y][x] = edge if (y in (top, bot) or x in (0, C - 1)) else panel
+    if spx:
         effect = "fainted" if fainted else "flash" if low and tick % 2 else None
-        y0 = tick % 2  # the icon pokes out of the top edge and bobs, like the games
+        y0 = bot - 1 - sh - (tick % 2)  # stands inside the panel and hops
         for y in range(sh):
             for x in range(sw):
-                c = apply_effect(px[y * sw + x], effect)
+                c = apply_effect(spx[y * sw + x], effect)
                 if c is not None and 0 <= y0 + y < PH:
                     canvas[y0 + y][2 + x] = c
 
-    # Text layer on rows 1 to 3: (char, fg, bg, bold) per cell.
-    area = C - 2 - tx                   # leave a column before the right edge
+    area = C - 2 - tx
     p = int(round(pct))
-    nm = display_name(name).upper()[:area]
     text = {}
 
     def put(row, col, s, colour, back=None, bold=False):
@@ -781,29 +788,30 @@ def party_card(name, pct, window=None, sprite=None, tick=0):
             if col + i < area:
                 text[(row, col + i)] = (ch, colour, back or panel, bold)
 
-    put(1, 0, nm.ljust(area), GREY if fainted else WHITE, bold=True)
-    put(2, 0, "HP", GREY if fainted else AMBER, TRACK, True)
+    put(0, 0, display_name(name).upper()[:area].ljust(area), GREY if fainted else WHITE, bold=True)
+    put(1, 0, "HP", GREY if fainted else AMBER, TRACK, True)
+    put(1, 2, " ", WHITE, TRACK)
     cells = area - 3
     col = hp_colour(pct)
     fill = int(round(pct / 100 * cells))
     if pct > 0 and fill == 0:
         fill = 1
-    put(2, 2, " ", WHITE, TRACK)
     for i in range(cells):
         on = i < fill
-        text[(2, 3 + i)] = ("▀", lighter(col) if on else TRACK_TOP, col if on else TRACK, False)
+        text[(1, 3 + i)] = ("▀", lighter(col) if on else TRACK_TOP, col if on else TRACK, False)
     nums = ("%s/ %s" % (fmt_tokens(window * pct / 100), fmt_tokens(window))) if window else "%d/ 100" % p
     lv = "Lv%d" % max(1, (p + 1) // 2)
-    put(3, 0, lv, LV_INK, bold=True)
-    put(3, 0 + len(lv), " " * max(0, area - len(lv) - len(nums)), WHITE)
-    put(3, area - len(nums), nums, WHITE, bold=True)
+    put(2, 0, lv, LV_INK, bold=True)
+    put(2, len(lv), " " * max(0, area - len(lv) - len(nums)), WHITE)
+    put(2, area - len(nums), nums, WHITE, bold=True)
 
     lines = []
     for r in range(R):
         parts = []
         for x in range(C):
-            if 2 <= r <= 4 and tx <= x < tx + area and (r - 1, x - tx) in text:
-                ch, f, b, bold = text[(r - 1, x - tx)]
+            k = (r - text_line, x - tx)
+            if 0 <= k[0] <= 2 and 0 <= k[1] < area and k in text:
+                ch, f, b, bold = text[k]
                 parts.append(RESET + (BOLD if bold else "") + fg(f) + bg(b) + ch)
                 continue
             t, b = canvas[2 * r][x], canvas[2 * r + 1][x]
@@ -816,11 +824,14 @@ def party_card(name, pct, window=None, sprite=None, tick=0):
             else:
                 parts.append(RESET + " ")
         lines.append("".join(parts) + RESET)
+    while lines and not ANSI_RE.sub("", lines[0]).strip():
+        lines.pop(0)                    # no empty rows above a short icon
 
-    ink = (196, 44, 44) if (fainted or low) else DIALOG_INK
-    body = " " + msg
-    body = body[:C - 2].ljust(C - 2)
-    lines.append(fg(DIALOG) + "▐" + RESET + bg(DIALOG) + fg(ink) + BOLD + body + RESET + fg(DIALOG) + "▌" + RESET)
+    # The nudge sits on the terminal's own background, like battle text.
+    ink = RED if fainted else PINK if low else SOFT
+    arrow = fg(edge) + "▸" + RESET
+    body = (fg(ink) + (BOLD if fainted or low else "") + msg + RESET)
+    lines.append(" " + arrow + " " + body + " " * max(0, C - 3 - len(msg)))
     return lines
 
 
@@ -872,7 +883,8 @@ def party_status(pct, cfg, tick=None, allow_fetch=True, window=None):
     if pid is not None:
         for icon in (True, False):
             try:
-                sprite = frames_for(pid, False if icon else cfg["shiny"], 4, icon)
+                rows = (1 if cfg.get("icon") == "full" else 2) if icon else 4
+                sprite = frames_for(pid, False if icon else cfg["shiny"], rows, icon)
             except (OSError, ValueError):
                 sprite = None
             if sprite:
@@ -1016,7 +1028,7 @@ def ensure_sprite(cfg, quiet=False):
 
 def cmd_set(argv):
     if len(argv) != 2:
-        print("usage: set pokemon NAME | set size 3|4|6|8|0 | set style battle|classic | set shiny on|off | set animate on|off")
+        print("usage: set pokemon NAME | set style party|battle|classic | set icon full|small | set size 3|4|6|8|0 | set shiny on|off | set animate on|off")
         return 2
     key, val = argv[0].lower(), argv[1]
     cfg = load_config()
@@ -1034,6 +1046,11 @@ def cmd_set(argv):
             print("size must be one of 0 (text only), 3, 4, 6 or 8")
             return 2
         cfg["size"] = int(val)
+    elif key == "icon":
+        if val.lower() not in ICON_SIZES:
+            print("icon must be full or small")
+            return 2
+        cfg["icon"] = val.lower()
     elif key == "style":
         if val.lower() not in STYLES:
             print("style must be battle or classic")
@@ -1084,7 +1101,9 @@ def merge_status_line(settings_path, command, extra=None):
         backup = settings_path.with_name(settings_path.name + ".bak-%d" % int(time.time()))
         shutil.copy2(settings_path, backup)
     previous = data.get("statusLine")
-    data["statusLine"] = {"type": "command", "command": command, "padding": 0}
+    # refreshInterval re-runs the script every second so the sprite animates
+    # between turns (Claude Code supports it; other CLIs may ignore it).
+    data["statusLine"] = {"type": "command", "command": command, "padding": 0, "refreshInterval": 1}
     for k, v in (extra or {}).items():
         data.setdefault(k, v)
     settings_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1130,7 +1149,7 @@ def cmd_install(argv):
     if "--copilot" not in argv and "--copilot-only" not in argv:
         print("\nTo use it in GitHub Copilot CLI too, add this to ~/.copilot/settings.json")
         print("(or rerun with --copilot):\n")
-        print(json.dumps({"experimental": True, "statusLine": {"type": "command", "command": command, "padding": 0}}, indent=2))
+        print(json.dumps({"experimental": True, "statusLine": {"type": "command", "command": command, "padding": 0, "refreshInterval": 1}}, indent=2))
     return 0
 
 

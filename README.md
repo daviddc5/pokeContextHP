@@ -5,15 +5,17 @@ Your context window as a Pokémon's HP, right in your terminal's status line.
 pokeContextHP is a status line for **Claude Code** and **GitHub Copilot CLI**. After each turn it reads how much of the context window is left and draws your chosen Pokémon as pixel art beside an HP bar. When HP runs low, it tells you to wrap up and start a fresh conversation.
 
 ```
- ▄▄▄▄▀▀▀▀▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
- (icon)       PIKACHU
- (icon)       HP ███████████████░░░░░░░░
- (icon)       Lv33            130k/ 200k
+  (icon)
+  (icon)
+ ▄(icon)▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▄
+ (icon)        PIKACHU
+ (icon)        HP ███████████████░░░░░░░░
+ (icon)        Lv33            130k/ 200k
  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
-▐ Warming up.                           ▌
+ ▸ Warming up.
 ```
 
-The default look is one slot from the party screen of the DS-era handheld games: a blue panel with PokeAPI's party icon of your Pokémon poking out of the top and bobbing on each refresh, the name, an HP tag and two-tone bar, the level, and the context left in tokens where the games show HP numbers. Underneath, a dialog box carries the nudge. The panel's edge turns orange when HP is low and the whole card turns red when your Pokémon faints.
+The default look is one slot from the party screen of the DS-era handheld games: a blue panel with PokeAPI's party icon of your Pokémon standing on it at its native pixel size and hopping once a second, the name, an HP tag and two-tone bar, the level, and the context left in tokens where the games show HP numbers. Underneath, the nudge sits on your terminal's own background. The panel's edge turns orange when HP is low and the whole card turns red when your Pokémon faints.
 
 Two other styles are available: `battle` (a framed HP box with a larger sprite beside it) and `classic` (plain text beside the sprite).
 
@@ -82,6 +84,7 @@ python3 ~/.claude/pokecontexthp.py set pokemon gengar
 | --- | --- |
 | `set pokemon NAME` | Any Pokémon by name or Pokédex number |
 | `set style party\|battle\|classic` | Party card (default), battle HP box, or plain text |
+| `set icon full\|small` | Party icon at native size (default) or halved, for a shorter card |
 | `set size 3\|4\|6\|8` | Sprite height in lines for the battle and classic styles (default 4) |
 | `set size 0` | Text only, one line, no sprite |
 | `set shiny on` | Use the shiny sprite |
@@ -104,7 +107,7 @@ Set `POKECONTEXTHP_DEBUG=1` to save the last payload to `~/.cache/pokecontexthp/
 - The CLI runs the script after each turn. The script never blocks on the network: if a sprite isn't cached yet, it prints a one-line status and downloads the sprite in the background for next time.
 - PNG and GIF decoding is done in pure Python (zlib for PNG, a small LZW decoder for GIF). Each sprite is cropped, scaled to the chosen height and cached per size.
 - Pixels are drawn with `▀` and `▄` half-blocks in 24-bit colour, two pixels per character cell, so your terminal needs truecolor support (most modern ones have it).
-- The sprite advances one frame per refresh. Terminals only redraw the status line when something changes, so expect a gentle shuffle rather than smooth animation.
+- Animation follows the clock, one step a second. `install` sets `"refreshInterval": 1` so Claude Code re-runs the script every second even when you're idle; without it the sprite only moves when the status line updates after a turn. Other CLIs may ignore `refreshInterval`.
 
 ## Uninstall
 

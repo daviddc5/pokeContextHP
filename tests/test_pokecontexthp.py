@@ -135,7 +135,7 @@ class Rendering(unittest.TestCase):
             for window in (None, 200000):
                 out = p.status(pct, self.cfg(style="party"), tick=0, allow_fetch=False, window=window)
                 lines = out.splitlines()
-                self.assertEqual(len(lines), 7)
+                self.assertGreaterEqual(len(lines), 6)
                 self.assertEqual(len({p.visible_len(l) for l in lines}), 1, pct)
 
     def test_party_card_text(self):
@@ -148,7 +148,37 @@ class Rendering(unittest.TestCase):
     def test_party_prefers_icon(self):
         (self.cache / "sprites" / "25-icon.png").write_bytes((FIX / "blob_rgba.png").read_bytes())
         p.status(50, self.cfg(style="party"), tick=0, allow_fetch=False)
-        self.assertTrue((self.cache / "frames" / "v2-25-icon-4.json").exists())
+        self.assertTrue((self.cache / "frames" / "v2-25-icon-1.json").exists())
+
+    def test_full_icon_is_pixel_exact(self):
+        data = (FIX / "icon_40x30.png").read_bytes()
+        w, h, frames = p.decode_png(data)
+        box = p.bbox(w, h, frames)
+        tw, th, small = p.shrink(w, h, frames, factor=1)
+        self.assertEqual((tw, th), (box[2], box[3]))
+        crop = [frames[0][(box[1] + y) * w + box[0] + x] for y in range(th) for x in range(tw)]
+        self.assertEqual([tuple(int(c) for c in px) if px else None for px in crop], small[0])
+
+    def test_small_icon_keeps_outline(self):
+        data = (FIX / "icon_40x30.png").read_bytes()
+        w, h, frames = p.decode_png(data)
+        tw, th, small = p.shrink(w, h, frames, factor=2)
+        outline = (16, 32, 31)
+        px = small[0]
+        self.assertEqual(px[0], outline)                       # top-left corner
+        self.assertEqual(px[(th - 1) * tw + tw - 1], outline)  # bottom-right corner
+
+    def test_tall_icon_sticks_up_above_panel(self):
+        (self.cache / "sprites" / "25-icon.png").write_bytes((FIX / "icon_40x30.png").read_bytes())
+        out = p.status(50, self.cfg(style="party"), tick=0, allow_fetch=False)
+        self.assertGreater(len(out.splitlines()), 6)
+        small = p.status(50, self.cfg(style="party", icon="small"), tick=0, allow_fetch=False)
+        self.assertLess(len(small.splitlines()), len(out.splitlines()))
+
+    def test_message_has_no_box(self):
+        out = p.status(50, self.cfg(style="party"), tick=0, allow_fetch=False)
+        self.assertNotIn("\x1b[48;2;244;244;238m", out.splitlines()[-1])
+        self.assertIn("▸ Warming up.", p.ANSI_RE.sub("", out))
 
     def test_icon_scaling_stays_crisp(self):
         data = (FIX / "icon_40x30.png").read_bytes()
@@ -169,7 +199,7 @@ class Rendering(unittest.TestCase):
 
     def test_party_without_sprite(self):
         out = p.status(40, self.cfg(style="party", pokemon="eevee"), tick=0, allow_fetch=False)
-        self.assertEqual(len(out.splitlines()), 7)
+        self.assertEqual(len(out.splitlines()), 6)
         self.assertIn("EEVEE", p.ANSI_RE.sub("", out))
 
     def test_sprite_lines_match_size(self):
@@ -269,6 +299,7 @@ class Settings(unittest.TestCase):
             data = json.loads(path.read_text())
             self.assertEqual(data["model"], "opus")
             self.assertEqual(data["statusLine"]["command"], "new-cmd")
+            self.assertEqual(data["statusLine"]["refreshInterval"], 1)
             self.assertEqual(prev["command"], "old")
             self.assertTrue(backup.exists())
 

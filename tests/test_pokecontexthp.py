@@ -170,7 +170,7 @@ class Rendering(unittest.TestCase):
     def test_party_prefers_icon(self):
         (self.cache / "sprites" / "25-icon.png").write_bytes((FIX / "blob_rgba.png").read_bytes())
         p.status(50, self.cfg(style="party"), tick=0, allow_fetch=False)
-        self.assertTrue((self.cache / "frames" / "v2-25-icon-2.json").exists())
+        self.assertTrue((self.cache / "frames" / "v2-25-icon-1.json").exists())
 
     def test_full_icon_is_pixel_exact(self):
         data = (FIX / "icon_40x30.png").read_bytes()
@@ -192,7 +192,7 @@ class Rendering(unittest.TestCase):
 
     def test_height_never_changes_between_frames(self):
         (self.cache / "sprites" / "25-icon.png").write_bytes((FIX / "icon_40x30.png").read_bytes())
-        for icon in ("small", "tiny", "full", "sprite"):
+        for icon in ("small", "tiny", "medium", "full", "sprite"):
             heights = {len(p.status(pct, self.cfg(style="party", icon=icon), tick=t, allow_fetch=False).splitlines())
                        for t in range(6) for pct in (90, 15, 3)}
             self.assertEqual(len(heights), 1, (icon, heights))
@@ -208,15 +208,23 @@ class Rendering(unittest.TestCase):
     def test_icon_sizes_order(self):
         (self.cache / "sprites" / "25-icon.png").write_bytes((FIX / "icon_40x30.png").read_bytes())
         h = {i: len(p.status(50, self.cfg(style="party", icon=i), tick=0, allow_fetch=False).splitlines())
-             for i in ("tiny", "small", "full")}
+             for i in ("tiny", "small", "medium", "full")}
         self.assertLessEqual(h["tiny"], h["small"])
-        self.assertLess(h["small"], h["full"])
+        self.assertLessEqual(h["small"], h["medium"])
+        self.assertLess(h["medium"], h["full"])
+
+    def test_medium_keeps_more_detail_than_small(self):
+        data = (FIX / "icon_40x30.png").read_bytes()
+        w, h, frames = p.decode_png(data)
+        _, mh, _ = p.shrink(w, h, frames, factor=1.5)
+        _, sh, _ = p.shrink(w, h, frames, factor=2)
+        self.assertEqual((mh, sh), (14, 10))
 
     def test_sprite_mode_uses_native_animated_frames(self):
         out0 = p.status(50, self.cfg(style="party", icon="sprite"), tick=0, allow_fetch=False)
         out1 = p.status(50, self.cfg(style="party", icon="sprite"), tick=1, allow_fetch=False)
         self.assertNotEqual(out0, out1)  # bounce.gif frames differ
-        self.assertTrue((self.cache / "frames" / "v2-25-native-4.json").exists())
+        self.assertTrue((self.cache / "frames" / "v2-25-native-4.json").exists())  # rows unused when native
         w, h, frames, _ = p.decode_gif((FIX / "bounce.gif").read_bytes())
         box = p.bbox(w, h, frames)
         d = json.loads((self.cache / "frames" / "v2-25-native-4.json").read_text())

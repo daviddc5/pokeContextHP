@@ -20,6 +20,7 @@ Usage:
   pokecontexthp.py fetch NAME       download and cache a sprite
 """
 import json
+import math
 import os
 import re
 import shutil
@@ -50,9 +51,9 @@ REGIONS = [
 ]
 
 DEFAULTS = {"pokemon": "pikachu", "size": 4, "shiny": False, "animate": True, "style": "party",
-            "icon": "small", "evolve": True, "space": 25}
-ICON_SIZES = ("small", "tiny", "full", "sprite")
-ICON_FACTOR = {"full": 1, "small": 2, "tiny": 3}
+            "icon": "full", "evolve": True, "space": 25}
+ICON_SIZES = ("full", "medium", "small", "tiny", "sprite")
+ICON_FACTOR = {"full": 1, "medium": 1.5, "small": 2, "tiny": 3}
 SIZES = (3, 4, 6, 8)
 STYLES = ("party", "battle", "classic")
 
@@ -542,7 +543,7 @@ def shrink(w, h, frames, rows=None, max_px=None, factor=None):
     """
     box = bbox(w, h, frames)
     if factor:
-        tw, th = -(-box[2] // factor), -(-box[3] // factor)
+        tw, th = int(math.ceil(box[2] / factor)), int(math.ceil(box[3] / factor))
         return tw, th, [resample(w, fr, box, tw, th, keep_dark=factor > 1) for fr in frames]
     if max_px:
         f = max(1, -(-box[3] // max_px))
@@ -680,7 +681,7 @@ def frames_for(pid, shiny, rows, icon=False, native=False):
     tag = "-icon" if icon else "-shiny" if shiny else ""
     if native and not icon:
         tag += "-native"
-    key = CACHE_DIR / "frames" / ("v2-%d%s-%d.json" % (pid, tag, rows))
+    key = CACHE_DIR / "frames" / ("v2-%d%s-%s.json" % (pid, tag, ("%g" % rows)))
     try:
         d = json.loads(key.read_text())
         return d["w"], d["h"], [[tuple(p) if p else None for p in f] for f in d["frames"]]
@@ -1088,7 +1089,7 @@ def party_status(pct, cfg, tick=None, allow_fetch=True, window=None):
     if pid is not None:
         for icon in ((False,) if use_full_sprite else (True, False)):
             try:
-                rows = ICON_FACTOR.get(cfg.get("icon"), 2) if icon else 4
+                rows = ICON_FACTOR.get(cfg.get("icon"), 1) if icon else 4
                 sprite = frames_for(pid, False if icon else cfg["shiny"], rows, icon,
                                     native=use_full_sprite)
             except (OSError, ValueError):
@@ -1156,7 +1157,7 @@ def _candidates(cfg):
     style = cfg.get("style", "party")
     out = [cfg]
     if style == "party":
-        order = ["sprite", "full", "small", "tiny"]
+        order = ["sprite", "full", "medium", "small", "tiny"]
         cur = cfg.get("icon", "small")
         start = order.index(cur) + 1 if cur in order else 0
         out += [dict(cfg, icon=i) for i in order[start:]]
@@ -1355,7 +1356,7 @@ def ensure_sprite(cfg, quiet=False):
 
 def cmd_set(argv):
     if len(argv) != 2:
-        print("usage: set pokemon NAME | set style party|battle|classic | set icon small|tiny|full|sprite | set size 3|4|6|8|0 | set shiny on|off | set animate on|off | set evolve on|off | set space 0-100")
+        print("usage: set pokemon NAME | set style party|battle|classic | set icon full|medium|small|tiny|sprite | set size 3|4|6|8|0 | set shiny on|off | set animate on|off | set evolve on|off | set space 0-100")
         return 2
     key, val = argv[0].lower(), argv[1]
     cfg = load_config()
@@ -1375,7 +1376,7 @@ def cmd_set(argv):
         cfg["size"] = int(val)
     elif key == "icon":
         if val.lower() not in ICON_SIZES:
-            print("icon must be small, tiny, full or sprite")
+            print("icon must be full, medium, small, tiny or sprite")
             return 2
         cfg["icon"] = val.lower()
     elif key == "style":

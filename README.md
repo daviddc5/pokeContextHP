@@ -94,7 +94,7 @@ python3 ~/.claude/pokecontexthp.py set pokemon gengar
 | --- | --- |
 | `set pokemon NAME` | Any Pokémon by name or Pokédex number |
 | `set style party\|battle\|classic` | Party card (default), battle HP box, or plain text |
-| `set icon small\|tiny\|full\|sprite` | Party icon halved (default), a third (shortest card), at native size, or the full animated Gen V sprite at native size. The card grows to fit; its height never changes between frames. |
+| `set icon full\|medium\|small\|tiny\|sprite` | Largest party icon size to use: native (default), two-thirds, half, a third, or the full animated Gen V sprite. The card steps down to a smaller size when the largest doesn't fit the terminal; its height never changes between frames. |
 | `set size 3\|4\|6\|8` | Sprite height in lines for the battle and classic styles (default 4) |
 | `set size 0` | Text only, one line, no sprite |
 | `set shiny on` | Use the shiny sprite |

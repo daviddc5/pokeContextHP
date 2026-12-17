@@ -171,7 +171,13 @@ def remaining_from(payload):
     # send as context_window.current_usage (Copilot CLI does).
     cw = payload.get("context_window")
     if isinstance(cw, dict):
-        size = _num(cw.get("context_window_size")) or _num(cw.get("max_tokens")) or _num(cw.get("limit"))
+        # Copilot CLI (1.0.128) leaves the fields above null and sends these.
+        if _num(cw.get("current_context_used_percentage")) is not None:
+            return clamp(100 - cw["current_context_used_percentage"])
+        size = (_num(cw.get("context_window_size")) or _num(cw.get("displayed_context_limit"))
+                or _num(cw.get("max_tokens")) or _num(cw.get("limit")))
+        if _num(cw.get("remaining_tokens")) is not None and size:
+            return clamp(cw["remaining_tokens"] * 100.0 / size)
         used = None
         cu = cw.get("current_usage")
         if isinstance(cu, dict):
@@ -179,7 +185,7 @@ def remaining_from(payload):
             used = sum(parts) if parts else None
         elif _num(cu) is not None:
             used = _num(cu)
-        for k in ("used_tokens", "tokens_used", "current_tokens"):
+        for k in ("current_context_tokens", "used_tokens", "tokens_used", "current_tokens"):
             if used is None and _num(cw.get(k)) is not None:
                 used = _num(cw.get(k))
         if used is not None and size:
@@ -196,7 +202,8 @@ def window_size_from(payload):
     """Context window size in tokens, if the payload says."""
     if not isinstance(payload, dict):
         return None
-    v = _find(payload.get("context_window") or {}, "context_window_size")
+    cw = payload.get("context_window") or {}
+    v = _find(cw, "context_window_size") or _num(cw.get("displayed_context_limit") if isinstance(cw, dict) else None)
     return int(v) if v and v > 0 else None
 
 

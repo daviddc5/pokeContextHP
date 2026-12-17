@@ -70,6 +70,21 @@ class Payload(unittest.TestCase):
     def test_remaining(self):
         self.assertEqual(p.remaining_from({"context_window": {"remaining_percentage": 42}}), 42)
 
+    COPILOT = {"context_window": {
+        "total_input_tokens": 523543, "total_output_tokens": 5741, "total_tokens": 529284,
+        "context_window_size": None, "used_percentage": None, "remaining_percentage": None,
+        "remaining_tokens": None, "last_call_input_tokens": 24477,
+        "current_context_tokens": 26450, "displayed_context_limit": 272000,
+        "current_context_used_percentage": 10}}
+
+    def test_copilot_cli_payload(self):
+        self.assertEqual(p.remaining_from(self.COPILOT), 90)
+        self.assertEqual(p.window_size_from(self.COPILOT), 272000)
+
+    def test_copilot_tokens_without_percentage(self):
+        cw = dict(self.COPILOT["context_window"], current_context_used_percentage=None)
+        self.assertAlmostEqual(p.remaining_from({"context_window": cw}), 100 - 26450 * 100 / 272000)
+
     def test_tokens_fallback(self):
         cw = {"context_window_size": 200000,
               "current_usage": {"input_tokens": 30000, "cache_read_input_tokens": 20000,

@@ -106,7 +106,7 @@ Settings live in `~/.config/pokecontexthp/config.json`. Environment variables ov
 
 ## Using it elsewhere
 
-The status line reads JSON on stdin and looks for `context_window.remaining_percentage`, falling back to `100 - used_percentage`, and then to the live token counts in `context_window.current_usage` divided by `context_window_size` (Copilot CLI sends these). Early in a session, when there's nothing yet, it shows full HP. To drive it from anything else (tmux, a shell prompt, another tool), pass the number yourself:
+The status line reads JSON on stdin and looks for `context_window.remaining_percentage`, falling back to `100 - used_percentage`, then to Copilot CLI's own fields (`current_context_used_percentage`, or `current_context_tokens` out of `displayed_context_limit`), and then to the token counts in `context_window.current_usage` divided by `context_window_size`. Early in a session, when there's nothing yet, it shows full HP. To drive it from anything else (tmux, a shell prompt, another tool), pass the number yourself:
 
 ```sh
 python3 ~/.claude/pokecontexthp.py --remaining 42
